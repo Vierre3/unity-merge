@@ -2,7 +2,9 @@
 name: CI
 
 on:
+  # Branches only: a version tag runs release.yml, which tests too.
   push:
+    branches: ['**']
   pull_request:
 
 jobs:
