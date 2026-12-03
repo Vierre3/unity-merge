@@ -52,7 +52,8 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   in 2.4 s and 1.4 GB (git's own line merge: 1.1 s, 1.8 GB). Build objects with `object`.
   The checks scan object bytes (`refsAfter`, `fieldRefs`) and only cut an object into lines
   when it has a suspect reference; ours and theirs are re-checked only for objects with a finding.
-- `test/Spec.hs`: hspec + QuickCheck. `test/fixtures/`: base/ours/theirs sample scene.
+- `test/Spec.hs`: hspec + QuickCheck. The base/ours/theirs sample scene is inline at the end
+  (`baseText`, `oursText`, `theirsText`); `test/fixtures/` is local scratch, ignored by git.
 
 ## Conventions
 

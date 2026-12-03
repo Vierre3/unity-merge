@@ -11,8 +11,8 @@ import Unity.Merge
 import Unity.Report
 import Unity.Yaml
 
-load :: FilePath -> IO UnityFile
-load p = B.readFile ("test/fixtures/" ++ p) >>= either fail pure . parseUnity
+load :: B.ByteString -> IO UnityFile
+load = either fail pure . parseUnity
 
 num :: Show a => a -> B.ByteString
 num = B.pack . show
@@ -25,11 +25,11 @@ main :: IO ()
 main = hspec $ do
   describe "parse/render" $ do
     it "gives back the exact original text" $ do
-      src <- B.readFile "test/fixtures/base.unity"
+      let src = baseText
       fmap renderUnity (parseUnity src) `shouldBe` Right src
 
     it "reads fileIds from document headers" $ do
-      f <- load "base.unity"
+      f <- load baseText
       map objId (fileObjects f) `shouldBe` [100, 200]
 
     it "accepts 'stripped' headers" $
@@ -67,7 +67,7 @@ main = hspec $ do
 
   describe "mergeUnity on the sample scene" $ do
     it "merges both sides' edits and additions without conflict" $ do
-      [b, o, t] <- mapM load ["base.unity", "ours.unity", "theirs.unity"]
+      [b, o, t] <- mapM load [baseText, oursText, theirsText]
       let (merged, conflicts) = mergeUnity b o t
           out = renderUnity merged
       conflicts `shouldBe` []
@@ -181,8 +181,8 @@ main = hspec $ do
         , StrayChild 21 30 ]
 
     it "merges a side saved with Windows line endings with one saved without" $ do
-      b <- load "base.unity"
-      [o, t] <- mapM (B.readFile . ("test/fixtures/" ++)) ["ours.unity", "theirs.unity"]
+      b <- load baseText
+      let (o, t) = (oursText, theirsText)
       let parsed = either error id . parseUnity . withoutCR
       snd (mergeUnity b (parsed (withCR o)) (parsed t)) `shouldBe` []
 
@@ -211,7 +211,7 @@ main = hspec $ do
         , "  ours:", "    m_Name: A", "  theirs:", "    m_Name: B" ]
 
     it "names a component after its GameObject" $ do
-      b <- load "base.unity"
+      b <- load baseText
       let ours = b { fileObjects = filter ((/= 100) . objId) (fileObjects b) }
       report ours b [DanglingRef 200 "m_GameObject" 100] `shouldBe`
         ["Transform &200 (Player): m_GameObject references missing object &100"]
@@ -248,3 +248,66 @@ instance Arbitrary Scene where
           [ "  a: 1", "  a: 2", "  b: 1", "  m_Father: {fileID: 2}", "  m_Children:", "  m_Children: []"
           , "  - {fileID: 3}", "  - {fileID: 9}", "    deep: 1" ])
         pure (object fid ("--- !u!" <> cls <> " &" <> num fid) ("GameObject:" : body))
+
+-- | The sample scene: a player (GameObject 100 and its Transform 200). Ours
+-- renames it and adds a camera; theirs moves it and adds a light.
+baseText, oursText, theirsText :: B.ByteString
+baseText = B.unlines
+  [ "%YAML 1.1"
+  , "%TAG !u! tag:unity3d.com,2011:"
+  , "--- !u!1 &100"
+  , "GameObject:"
+  , "  m_Name: Player"
+  , "  m_Component:"
+  , "  - component: {fileID: 200}"
+  , "--- !u!4 &200"
+  , "Transform:"
+  , "  m_GameObject: {fileID: 100}"
+  , "  m_LocalPosition: {x: 0, y: 0, z: 0}"
+  , "  m_Father: {fileID: 0}" ]
+oursText = B.unlines
+  [ "%YAML 1.1"
+  , "%TAG !u! tag:unity3d.com,2011:"
+  , "--- !u!1 &100"
+  , "GameObject:"
+  , "  m_Name: Hero"
+  , "  m_Component:"
+  , "  - component: {fileID: 200}"
+  , "--- !u!4 &200"
+  , "Transform:"
+  , "  m_GameObject: {fileID: 100}"
+  , "  m_LocalPosition: {x: 0, y: 0, z: 0}"
+  , "  m_Father: {fileID: 0}"
+  , "--- !u!1 &300"
+  , "GameObject:"
+  , "  m_Name: Camera"
+  , "  m_Component:"
+  , "  - component: {fileID: 301}"
+  , "--- !u!4 &301"
+  , "Transform:"
+  , "  m_GameObject: {fileID: 300}"
+  , "  m_LocalPosition: {x: 0, y: 5, z: -10}"
+  , "  m_Father: {fileID: 0}" ]
+theirsText = B.unlines
+  [ "%YAML 1.1"
+  , "%TAG !u! tag:unity3d.com,2011:"
+  , "--- !u!1 &100"
+  , "GameObject:"
+  , "  m_Name: Player"
+  , "  m_Component:"
+  , "  - component: {fileID: 200}"
+  , "--- !u!4 &200"
+  , "Transform:"
+  , "  m_GameObject: {fileID: 100}"
+  , "  m_LocalPosition: {x: 3, y: 0, z: 0}"
+  , "  m_Father: {fileID: 0}"
+  , "--- !u!1 &400"
+  , "GameObject:"
+  , "  m_Name: Light"
+  , "  m_Component:"
+  , "  - component: {fileID: 401}"
+  , "--- !u!4 &401"
+  , "Transform:"
+  , "  m_GameObject: {fileID: 400}"
+  , "  m_LocalPosition: {x: 0, y: 10, z: 0}"
+  , "  m_Father: {fileID: 0}" ]
