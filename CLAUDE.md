@@ -16,25 +16,49 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 
 - `src/Unity/Yaml.hs`: split a file into header + objects (`--- !u!<class> &<fileID>`),
   body kept as raw lines. `renderUnity . parseUnity` must give back the exact input.
+  `fields` / `fromFields` cut an object into its top-level fields (key + raw lines) and back;
+  `fieldsAt` does the same at a deeper indentation, `cut` is the line-grouping helper under both.
 - `src/Unity/Merge.hs`: `threeWay` (the core rule, generic over `Eq a => Maybe a`),
-  `mergeUnity` (object-by-object merge), `danglingRefs` (local `fileID` refs to missing objects;
+  `mergeKeyed` (that rule over a keyed list; used for objects by fileID and for fields by key),
+  `mergeUnity` (object by object, then field by field when both sides changed an object),
+  `mergeField` (one field at any depth: when both sides changed it, lists in `keyedLists` merge
+  item by item, e.g. `m_Children` as a set and a prefab instance's `m_Modifications` by
+  target + propertyPath; a block (a bare `key:` line, then fields indented deeper, such as
+  `m_Modification`) merges field by field, at any depth;
+  other lists are positional, e.g. `m_Materials`, and stay field conflicts),
+  `renumber` (run on theirs before merging: Unity numbers some new components in sequence, so
+  both sides can add different objects under one fileID; found by testing in Unity; one pass,
+  untouched lines are shared),
+  `danglingRefs` (local `fileID` refs to missing objects;
   lines with `guid:` are external refs and ignored; `fileID: 0` is null).
-- `app/Main.hs`: CLI / git driver. Reads with strict `readFile'` because it overwrites `%A`.
+  `strayChildren` (m_Children entries whose m_Father disagrees). Both checks only report what the
+  merge introduced: anything already present in ours or theirs is left out.
+- `src/Unity/Report.hs`: `report` turns conflicts into text (object type, fileID, name, field,
+  and the lines each side has that the other lacks).
+- `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
+  Line endings are handled here once: `\r` is stripped before parsing (`withoutCR`) and put back
+  on every line if ours had it (`withCR`), so the merge code never sees `\r`.
+- Memory: about 140x the size of a scene (311 MB for 2.2 MB), all from holding three files as
+  `String`. GHC runtime flags (`-c`, `-A`, `-F`) and sharing identical lines across the three
+  files were measured and did not pay off; the real fix is `ByteString` lines, worth doing only
+  if scenes get far bigger.
 - `test/Spec.hs`: hspec + QuickCheck. `test/fixtures/`: base/ours/theirs sample scene.
 
 ## Conventions
 
 - Keep it simple: plain `String` and `base`/`containers` until a real need appears.
-- Merge output order: ours' object order, then objects only theirs has.
-- On conflict, keep "ours" for that object and report it; never write conflict markers
+- Merge output order: ours' order, then what only theirs has (objects in a file, fields in an object).
+- On conflict, keep "ours" for that field (or object, for delete vs change) and report it; never write conflict markers
   into the YAML (Unity can't load them).
+- Safety first: `mergeUnity x x x == (x, [])` and "only one side changed gives that side" must hold
+  for any input, including broken ones (repeated fileIDs or field names); the randomized tests in
+  `test/Spec.hs` check this. `mergeKeyed` ranks repeated keys so nothing is ever dropped.
+- Input that is not Unity YAML (first line not `%YAML`) is refused with exit 2. Files are read
+  and written as bytes, so the locale git runs the driver with does not matter.
 - Every new merge rule gets a test; prefer QuickCheck properties for generic rules and
   fixtures taken from real broken Unity merges for regressions.
 
 ## Roadmap
 
-1. Field-level merge: parse object bodies as YAML trees so different fields of the same
-   object merge cleanly (today that's a `BothChanged` conflict).
-2. Merge lists like `m_Children` / `m_Component` as sets of fileIDs.
-3. Real-world fixtures from broken merges in actual Unity projects.
-4. Prefab instances (`stripped` objects, `m_Modifications`).
+1. Real-world fixtures from broken merges in actual Unity projects.
+2. Prefab instances: `stripped` objects, and the added/removed lists inside `m_Modification`.

@@ -1,27 +1,39 @@
--- | Three-way merge of Unity files, object by object.
+-- | Three-way merge of Unity files, object by object, then field by field.
 --
 -- For every fileId we look at its base / ours / theirs versions and apply
 -- the classic 3-way rule: if only one side changed it, take that side; if
--- both made the same change, take it; otherwise it's a conflict.
--- Adding and deleting objects are just changes from/to "Nothing".
+-- both made the same change, take it. If both changed the same object
+-- differently, the same rule is applied again to each of its fields, and
+-- once more inside a field when its items or sub-fields have an identity.
+-- Adding and deleting are just changes from/to "Nothing".
 module Unity.Merge
     ( Conflict (..)
     , threeWay
     , mergeUnity
-    , danglingRefs
+    , mergeSet
+    , refsIn
     ) where
 
+import Data.Bifunctor (first)
 import Data.Char (isDigit)
-import Data.Either(fromRight)
-import Data.List (isInfixOf, isPrefixOf, nub, tails)
+import Data.Containers.ListUtils (nubOrd)
+import Data.List (isInfixOf, isPrefixOf, mapAccumL, stripPrefix, tails)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as Set
 import Unity.Yaml
 
 data Conflict
-    = BothChanged FileId          -- ^ both sides edited (or one edited, one deleted) the same object
-    | DanglingRef FileId FileId   -- ^ object X references fileId Y, which no longer exists
-    deriving (Eq, Show)
+    = DeletedByUs FileId     -- ^ we deleted the object, they changed it (stays deleted)
+    | DeletedByThem FileId   -- ^ we changed the object, they deleted it (ours is kept)
+    -- | Both sides changed this field of the object differently (ours is
+    -- kept). Carries ours' and theirs' lines; Nothing = field removed.
+    | FieldConflict FileId String (Maybe [String]) (Maybe [String])
+    -- | A field of object X references fileId Y, which no longer exists.
+    | DanglingRef FileId String FileId
+    -- | Transform X lists Y as a child, but Y's m_Father is another object.
+    | StrayChild FileId FileId
+    deriving (Eq, Ord, Show)
 
 -- | The core rule, for any comparable value. Nothing = absent.
 threeWay :: Eq a => Maybe a -> Maybe a -> Maybe a -> Either () (Maybe a)
@@ -31,36 +43,169 @@ threeWay base ours theirs
     | theirs == base = Right ours
     | otherwise      = Left ()
 
--- | Merge three parsed files. Always returns a file (keeping "ours" for
--- conflicting objects) plus the list of conflicts; an empty list means a
+-- | A merged value (Nothing = absent) and the conflicts found on the way.
+type Merged a = (Maybe a, [Conflict])
+
+-- | The core rule again, with a fallback for when both sides changed.
+settle :: Eq a => Merged a -> Maybe a -> Maybe a -> Maybe a -> Merged a
+settle fallback b o t = either (const fallback) (\r -> (r, [])) (threeWay b o t)
+
+-- | Merge three lists of items identified by a key. Keeps ours' order,
+-- then the items only theirs has, in their order. A key used twice in a
+-- list is told apart by its rank, so no item is ever dropped.
+mergeKeyed :: Ord k => (a -> k) -> (k -> Maybe a -> Maybe a -> Maybe a -> Merged a)
+    -> [a] -> [a] -> [a] -> ([a], [Conflict])
+mergeKeyed key merge base ours theirs =
+    (mapMaybe fst results, concatMap snd results) where
+        ranked xs = zip (ranks (map key xs)) xs
+        index = Map.fromList . ranked
+        (b, o, t) = (index base, index ours, index theirs)
+        order = nubOrd (map fst (ranked ours ++ ranked theirs))
+        results = [ merge k (Map.lookup i b) (Map.lookup i o) (Map.lookup i t) | i@(k, _) <- order ]
+
+-- | Each key with the number of times it was already seen.
+ranks :: Ord k => [k] -> [(k, Int)]
+ranks = snd . mapAccumL rank Map.empty where
+    rank seen k = (Map.insertWith (+) k 1 seen, (k, Map.findWithDefault 0 k seen))
+
+-- | Merge three parsed files. Always returns a file (keeping "ours" where
+-- there is a conflict) plus the list of conflicts; an empty list means a
 -- clean merge.
 mergeUnity :: UnityFile -> UnityFile -> UnityFile -> (UnityFile, [Conflict])
-mergeUnity base ours theirs = (merged, conflicts ++ danglingRefs merged) where
-    index f = Map.fromList [(objId o', o') | o' <- fileObjects f]
-    (b, o, t) = (index base, index ours, index theirs)
+mergeUnity base ours theirs' = (merged, conflicts ++ broken) where
+    theirs = renumber base ours theirs'
+    (objs, conflicts) = mergeKeyed objId mergeObject
+        (fileObjects base) (fileObjects ours) (fileObjects theirs)
+    header = either (const (fileHeader ours)) (fromMaybe [])
+        $ threeWay (Just (fileHeader base)) (Just (fileHeader ours)) (Just (fileHeader theirs))
+    merged = UnityFile header objs
+    -- Only what this merge broke, not what a side already had.
+    checks f = danglingRefs f ++ strayChildren f
+    known = Set.fromList (checks ours ++ checks theirs)
+    broken = filter (`Set.notMember` known) (checks merged)
 
-    -- Keep "ours" order, then objects that only "theirs" has, in their order.
-    order = nub (map objId (fileObjects ours) ++ map objId (fileObjects theirs))
+-- | Unity numbers some new objects in sequence (a component added to an
+-- object that came from a prefab, for instance), so both sides can give the
+-- same fileId to two objects of different classes. Move theirs' to the next
+-- free fileId, along with every reference theirs makes to it. Done in one
+-- pass, and lines that reference none of them are left as they are.
+renumber :: UnityFile -> UnityFile -> UnityFile -> UnityFile
+renumber base ours theirs
+    | Map.null moves = theirs
+    | otherwise = theirs { fileObjects = map rename (fileObjects theirs) } where
+        kind = take 2 . words . objHeader   -- "---" and the class, "!u!65"
+        index f = Map.fromList [ (objId x, kind x) | x <- fileObjects f ]
+        (b, o) = (index base, index ours)
+        clashes = [ objId x | x <- fileObjects theirs, Map.notMember (objId x) b
+                  , Just k <- [Map.lookup (objId x) o], k /= kind x ]
+        used = Set.fromList (concatMap (map objId . fileObjects) [base, ours, theirs])
+        moves = Map.fromList (snd (mapAccumL pick used clashes))
+        pick taken old = (Set.insert new taken, (old, new)) where
+            new = until (`Set.notMember` taken) (+ 1) (old + 1)
+        rename x = case Map.lookup (objId x) moves of
+            Just new -> UnityObject new (swap ("&" ++ show (objId x)) ("&" ++ show new) (objHeader x)) body
+            Nothing -> x { objBody = body }
+            where body = map line (objBody x)
+        line l
+            | "guid:" `isInfixOf` l = l
+            | otherwise = foldr relink l [ (old, new) | old <- localRefs l, Just new <- [Map.lookup old moves] ]
+        relink (old, new) = swap ("fileID: " ++ show old) ("fileID: " ++ show new)
 
-    results = [ (fid, threeWay (Map.lookup fid b) (Map.lookup fid o) (Map.lookup fid t)) | fid <- order ]
+-- | Replace a number written after some prefix, wherever it is not just
+-- the beginning of a longer number.
+swap :: String -> String -> String -> String
+swap from to = go where
+    go s | Just rest <- stripPrefix from s, not (any isDigit (take 1 rest)) = to ++ go rest
+    go (c : cs) = c : go cs
+    go [] = []
 
-    conflicts = [BothChanged fid | (fid, Left ()) <- results]
-    kept = [ obj | (fid, r) <- results, Just obj <- [fromRight (Map.lookup fid o) r] ]
+-- | One object. When both sides changed it, merge its fields instead; a
+-- missing base (both sides added it) counts as an object with no fields.
+mergeObject :: FileId -> Maybe UnityObject -> Maybe UnityObject -> Maybe UnityObject
+    -> Merged UnityObject
+mergeObject fid b o t = settle (both o t) b o t where
+    both (Just o') (Just t') = first (Just . fromFields fid)
+        $ mergeKeyed fst (mergeField fid 2 "") (maybe [] fields b) (fields o') (fields t')
+    both Nothing _ = (o, [DeletedByUs fid])
+    both _ _ = (o, [DeletedByThem fid])
 
-    merged = UnityFile (fileHeader ours) kept
+-- | One field, indented by n spaces, of the object fid; parent is the
+-- path of the block it sits in ("" at the top). When both sides changed
+-- it, look inside: a list whose items have an identity is merged item by
+-- item, a block of fields (a "key:" line, then fields indented deeper)
+-- field by field, at any depth. Anything else is a conflict.
+mergeField :: FileId -> Int -> String -> String -> Maybe Field -> Maybe Field -> Maybe Field
+    -> Merged Field
+mergeField fid n parent key b o t = settle (inside o t) b o t where
+    path = parent ++ key
+    inside (Just o') (Just t')
+        | Just size <- lookup key keyedLists, Just os <- items o', Just ts <- items t' =
+            first (\is -> Just (key, list (concat is)))
+                $ mergeKeyed (take size) item (fromMaybe [] (b >>= items)) os ts
+        | Just header <- block o', Just _ <- block t' =
+            first (\fs -> Just (key, header : concatMap snd fs))
+                $ mergeKeyed fst (mergeField fid (n + 2) (path ++ ".")) (sub b) (sub o) (sub t)
+    inside _ _ = (o, [FieldConflict fid path (snd <$> o) (snd <$> t)])
+
+    pad = replicate n ' '
+    -- A block's "key:" line; a value on that line, or a deeper line that is
+    -- not a field (a wrapped string, say), is not a block.
+    block (_, header : next : _)
+        | header == pad ++ key ++ ":" && isFieldAt (n + 2) next = Just header
+    block _ = Nothing
+    sub = maybe [] (fieldsAt (n + 2) . drop 1 . snd)
+    -- The items of a list: groups of lines, each starting with "- ".
+    items (_, ls) = case drop 1 ls of
+        is | all ((pad ++ "- ") `isPrefixOf`) (take 1 is) -> Just (cut ((pad ++ "- ") `isPrefixOf`) is)
+        _ -> Nothing
+    item k b' o' t' = settle (o', [FieldConflict fid (entry k) o' t']) b' o' t'
+    entry k = maybe path ("override of " ++) (stripPrefix (pad ++ "  propertyPath: ") (last k))
+    list [] = [pad ++ key ++ ": []"]
+    list is = (pad ++ key ++ ":") : is
+
+-- | Lists whose items have an identity, so they merge item by item: the
+-- number of lines that identify an item. m_Children and the like are sets
+-- of references; a prefab instance's m_Modifications has one item per
+-- overridden property, identified by its target and propertyPath. Other
+-- lists are positional (m_Materials: one slot per line) and are not here.
+keyedLists :: [(String, Int)]
+keyedLists = [("m_Children", 1), ("m_Component", 1), ("m_Roots", 1), ("m_Modifications", 2)]
+
+-- | What keyed lists do with one-line items: a three-way merge of sets kept
+-- as lists. Ours without what theirs removed, then what theirs added.
+mergeSet :: Ord a => [a] -> [a] -> [a] -> [a]
+mergeSet b o t = fst (mergeKeyed id (\_ -> settle (Nothing, [])) b o t)
 
 -- | References to local objects ("fileID: N" without a guid) that point to
 -- an object missing from the file. 0 means "null reference" and is fine.
+-- Only objects with such a reference are cut into fields, to name the field.
 danglingRefs :: UnityFile -> [Conflict]
 danglingRefs f =
-    [ DanglingRef (objId o) ref
+    [ DanglingRef (objId o) key ref
     | o <- fileObjects f
-    , line <- objBody o
-    , not ("guid:" `isInfixOf` line)   -- refs with a guid point to other assets
-    , ref <- localRefs line
-    , ref /= 0
-    , not (ref `Set.member` ids) ] where
+    , any (not . null . missing) (objBody o)
+    , (key, ls) <- fields o
+    , ref <- concatMap missing ls ] where
         ids = Set.fromList (map objId (fileObjects f))
+        missing line
+            | "guid:" `isInfixOf` line = []   -- refs with a guid point to other assets
+            | otherwise = filter (\r -> r /= 0 && Set.notMember r ids) (localRefs line)
+
+-- | Children listed by a Transform while their own m_Father names another
+-- parent: what is left when both sides moved the same object.
+strayChildren :: UnityFile -> [Conflict]
+strayChildren f =
+    [ StrayChild parent child
+    | (parent, fs) <- cuts
+    , child <- refsIn "m_Children" fs
+    , Just father <- [Map.lookup child fathers]
+    , father /= parent ] where
+        cuts = [ (objId o, fields o) | o <- fileObjects f ]
+        fathers = Map.fromList [ (i, father) | (i, fs) <- cuts, father <- refsIn "m_Father" fs ]
+
+-- | The local references written in one of the fields.
+refsIn :: String -> [Field] -> [FileId]
+refsIn key = concatMap localRefs . fromMaybe [] . lookup key
 
 -- | All N in "fileID: N" occurrences on a line.
 localRefs :: String -> [FileId]
