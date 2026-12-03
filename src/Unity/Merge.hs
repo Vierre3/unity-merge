@@ -13,6 +13,7 @@ module Unity.Merge
     , mergeUnity
     , mergeSet
     , refsIn
+    , fieldRefs
     ) where
 
 import Data.Bifunctor (first)
@@ -21,7 +22,7 @@ import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (mapAccumL)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
 import Unity.Yaml
 
@@ -81,10 +82,21 @@ mergeUnity base ours theirs' = (merged, conflicts ++ broken) where
     header = either (const (fileHeader ours)) (fromMaybe [])
         $ threeWay (Just (fileHeader base)) (Just (fileHeader ours)) (Just (fileHeader theirs))
     merged = UnityFile header objs
-    -- Only what this merge broke, not what a side already had.
-    checks f = danglingRefs f ++ strayChildren f
-    known = Set.fromList (checks ours ++ checks theirs)
-    broken = filter (`Set.notMember` known) (checks merged)
+    -- Only what this merge broke, not what a side already had: the objects
+    -- with a finding are checked again in ours and theirs, and only them.
+    checks f only = danglingRefs f only ++ strayChildren f only
+    found = checks merged (const True)
+    concerned = Set.fromList (map subject found)
+    known = Set.fromList (concatMap (\f -> checks f (`Set.member` concerned)) [ours, theirs])
+    broken = filter (`Set.notMember` known) found
+
+-- | The object a conflict is about.
+subject :: Conflict -> FileId
+subject (DeletedByUs fid) = fid
+subject (DeletedByThem fid) = fid
+subject (FieldConflict fid _ _ _) = fid
+subject (DanglingRef fid _ _) = fid
+subject (StrayChild fid _) = fid
 
 -- | Unity numbers some new objects in sequence (a component added to an
 -- object that came from a prefab, for instance), so both sides can give the
@@ -105,8 +117,8 @@ renumber base ours theirs
         pick taken old = (Set.insert new taken, (old, new)) where
             new = until (`Set.notMember` taken) (+ 1) (old + 1)
         rename x = case Map.lookup (objId x) moves of
-            Just new -> UnityObject new (swap ("&" <> num (objId x)) ("&" <> num new) (objHeader x)) body
-            Nothing -> x { objBody = body }
+            Just new -> object new (swap ("&" <> num (objId x)) ("&" <> num new) (objHeader x)) body
+            Nothing -> object (objId x) (objHeader x) body
             where body = map line (objBody x)
         line l
             | "guid:" `B.isInfixOf` l = l
@@ -186,41 +198,66 @@ mergeSet b o t = fst (mergeKeyed id (\_ -> settle (Nothing, [])) b o t)
 
 -- | References to local objects ("fileID: N" without a guid) that point to
 -- an object missing from the file. 0 means "null reference" and is fine.
--- Only objects with such a reference are cut into fields, to name the field.
-danglingRefs :: UnityFile -> [Conflict]
-danglingRefs f =
+-- The bytes of each object are scanned first; only an object with a
+-- suspect reference is cut into fields and lines, to check it and name the
+-- field. Only the objects whose fileId passes the test are looked at.
+danglingRefs :: UnityFile -> (FileId -> Bool) -> [Conflict]
+danglingRefs f only =
     [ DanglingRef (objId o) key ref
     | o <- fileObjects f
-    , any (not . null . missing) (objBody o)
+    , only (objId o)
+    , any suspect (refsAfter (objText o))
     , (key, ls) <- fields o
     , ref <- concatMap missing ls ] where
         ids = Set.fromList (map objId (fileObjects f))
+        lost r = r /= 0 && Set.notMember r ids
+        -- Lost and not written "fileID: N, guid: ...". The exact test below
+        -- skips every line with a guid, so it never finds more than this.
+        suspect (r, rest) = lost r && not (", guid:" `B.isPrefixOf` rest)
         missing line
             | "guid:" `B.isInfixOf` line = []   -- refs with a guid point to other assets
-            | otherwise = filter (\r -> r /= 0 && Set.notMember r ids) (localRefs line)
+            | otherwise = filter lost (localRefs line)
 
 -- | Children listed by a Transform while their own m_Father names another
 -- parent: what is left when both sides moved the same object.
-strayChildren :: UnityFile -> [Conflict]
-strayChildren f =
-    [ StrayChild parent child
-    | (parent, fs) <- cuts
-    , child <- refsIn "m_Children" fs
-    , Just father <- [Map.lookup child fathers]
-    , father /= parent ] where
-        cuts = [ (objId o, fields o) | o <- fileObjects f ]
-        fathers = Map.fromList [ (i, father) | (i, fs) <- cuts, father <- refsIn "m_Father" fs ]
+-- Only the parents whose fileId passes the test are looked at.
+strayChildren :: UnityFile -> (FileId -> Bool) -> [Conflict]
+strayChildren f only =
+    [ StrayChild (objId o) child
+    | o <- fileObjects f
+    , only (objId o)
+    , child <- fieldRefs "m_Children" o
+    , Just father <- [Map.lookup child objects >>= listToMaybe . reverse . fieldRefs "m_Father"]
+    , father /= objId o ] where
+        objects = Map.fromList [ (objId o, o) | o <- fileObjects f ]
 
 -- | The local references written in one of the fields.
 refsIn :: B.ByteString -> [Field] -> [FileId]
 refsIn key = concatMap localRefs . fromMaybe [] . lookup key
 
+-- | The same, read straight from the object's bytes: from its "  key:" line
+-- to the next top-level field, without cutting the object into lines.
+fieldRefs :: B.ByteString -> UnityObject -> [FileId]
+fieldRefs key o = localRefs (B.take (end 0) start) where
+    start = B.drop 1 (snd (B.breakSubstring ("\n  " <> key <> ":") (objText o)))
+    end from = stop (B.breakSubstring "\n  " (B.drop from start)) where
+        stop (before, rest)
+            | B.null rest = B.length start
+            | topLevel (B.drop 3 rest) = from + B.length before + 1
+            | otherwise = end (from + B.length before + 3)
+    -- Two spaces then a key: not a deeper line, a list item or a blank one.
+    topLevel s = maybe False (\(c, _) -> c `notElem` (" -\n" :: String)) (B.uncons s)
+
 -- | All N in "fileID: N" occurrences on a line.
 localRefs :: Line -> [FileId]
-localRefs = go . next where
+localRefs = map fst . refsAfter
+
+-- | Each "fileID: N" of some text, as N and what follows it.
+refsAfter :: B.ByteString -> [(FileId, B.ByteString)]
+refsAfter = go . next where
     go s
         | B.null s = []
-        | otherwise = maybe id ((:) . fst) (B.readInteger s) (go (next s))
+        | otherwise = maybe id (:) (B.readInteger s) (go (next s))
     -- What follows the next "fileID: ", or nothing.
     next = B.drop (B.length tag) . snd . B.breakSubstring tag
     tag = "fileID: "

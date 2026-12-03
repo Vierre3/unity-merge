@@ -15,7 +15,7 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 ## Layout
 
 - `src/Unity/Yaml.hs`: split a file into header + objects (`--- !u!<class> &<fileID>`),
-  body kept as raw lines. `renderUnity . parseUnity` must give back the exact input.
+  body kept as raw bytes. `renderUnity . parseUnity` must give back the exact input.
   `fields` / `fromFields` cut an object into its top-level fields (key + raw lines) and back;
   `fieldsAt` does the same at a deeper indentation, `cut` is the line-grouping helper under both.
 - `src/Unity/Merge.hs`: `threeWay` (the core rule, generic over `Eq a => Maybe a`),
@@ -38,8 +38,12 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 - `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
   Line endings are handled here once: `\r` is stripped before parsing (`withoutCR`) and put back
   on every line if ours had it (`withCR`), so the merge code never sees `\r`.
-- Memory: lines are `ByteString` slices of the files as read, so a 2.2 MB scene merges in
-  about 0.04 s and 45 MB (it was 0.33 s and 311 MB with `String`).
+- Memory: an object's body is one `ByteString` slice of the file as read (`objText`); `objBody`
+  splits it into lines only when needed (objects both sides changed, the checks), and the result
+  is written in pieces (`renderChunks`). A 2.2 MB scene merges in 0.02 s and 25 MB, a 207 MB one
+  in 2.4 s and 1.4 GB (git's own line merge: 1.1 s, 1.8 GB). Build objects with `object`.
+  The checks scan object bytes (`refsAfter`, `fieldRefs`) and only cut an object into lines
+  when it has a suspect reference; ours and theirs are re-checked only for objects with a finding.
 - `test/Spec.hs`: hspec + QuickCheck. `test/fixtures/`: base/ours/theirs sample scene.
 
 ## Conventions

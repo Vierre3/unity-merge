@@ -17,6 +17,10 @@ load p = B.readFile ("test/fixtures/" ++ p) >>= either fail pure . parseUnity
 num :: Show a => a -> B.ByteString
 num = B.pack . show
 
+-- | A line has no "\n" in it.
+noNL :: String -> String
+noNL = filter (/= '\n')
+
 main :: IO ()
 main = hspec $ do
   describe "parse/render" $ do
@@ -33,11 +37,11 @@ main = hspec $ do
         `shouldBe` Right [7]
 
     it "cuts an object into fields without losing a character" $ property $ \h body ->
-      let o = UnityObject 1 (B.pack h) (map B.pack body)
+      let o = object 1 (B.pack (noNL h)) (map (B.pack . noNL) body)
       in concatMap snd (fields o) == objHeader o : objBody o && fromFields 1 (fields o) == o
 
     it "keeps list items and nested lines with their field" $
-      map fst (fields (UnityObject 1 "--- !u!1 &1"
+      map fst (fields (object 1 "--- !u!1 &1"
         ["GameObject:", "  m_Component:", "  - component: {fileID: 2}", "  m_Pos:", "    x: 1"]))
         `shouldBe` ["", "m_Component", "m_Pos"]
 
@@ -83,7 +87,7 @@ main = hspec $ do
       merged `shouldBe` player "A" "3"
 
     it "keeps a field added by theirs and drops one they removed" $ do
-      let with ls = UnityFile [] [UnityObject 1 "--- !u!1 &1" ("GameObject:" : ls)]
+      let with ls = UnityFile [] [object 1 "--- !u!1 &1" ("GameObject:" : ls)]
           (merged, conflicts) = mergeUnity (with ["  a: 1", "  b: 1"])
             (with ["  a: 2", "  b: 1"]) (with ["  a: 1", "  c: 1"])
       conflicts `shouldBe` []
@@ -96,10 +100,10 @@ main = hspec $ do
 
     it "writes an emptied list the way Unity does" $
       fst (mergeUnity (parent [1, 2]) (parent [1]) (parent [2])) `shouldBe`
-        UnityFile [] [UnityObject 1 "--- !u!4 &1" ["Transform:", "  m_Children: []"]]
+        UnityFile [] [object 1 "--- !u!4 &1" ["Transform:", "  m_Children: []"]]
 
     it "still conflicts on lists where position matters" $ do
-      let mats xs = UnityFile [] [UnityObject 1 "--- !u!23 &1"
+      let mats xs = UnityFile [] [object 1 "--- !u!23 &1"
             ("MeshRenderer:" : "  m_Materials:" : map ("  - {fileID: 2, guid: " <>) xs)]
       snd (mergeUnity (mats ["a}"]) (mats ["b}"]) (mats ["c}"])) `shouldBe`
         [FieldConflict 1 "m_Materials"
@@ -120,9 +124,9 @@ main = hspec $ do
 
     it "keeps both objects when the two sides reuse a fileId for different classes" $ do
       let scene extra = UnityFile []
-            (UnityObject 1 "--- !u!1 &1" ("GameObject:" : "  m_Component:" : map fst extra) : map snd extra)
+            (object 1 "--- !u!1 &1" ("GameObject:" : "  m_Component:" : map fst extra) : map snd extra)
           added cls name fid = ("  - component: {fileID: " <> num fid <> "}"
-            , UnityObject fid ("--- !u!" <> cls <> " &" <> num fid) [name <> ":", "  m_GameObject: {fileID: 1}"])
+            , object fid ("--- !u!" <> cls <> " &" <> num fid) [name <> ":", "  m_GameObject: {fileID: 1}"])
           box = added "65" "BoxCollider" :: Integer -> (B.ByteString, UnityObject)
           audio = added "82" "AudioSource"
       mergeUnity (scene [box 10]) (scene [box 10, box 11]) (scene [box 10, audio 11])
@@ -134,7 +138,7 @@ main = hspec $ do
       snd (mergeUnity (player "Player" "0") (player "A" "0") gone) `shouldBe` [DeletedByThem 100]
 
     it "reports a dangling reference when ours deletes what theirs starts using" $ do
-      let obj fid ls = UnityObject fid ("--- !u!1 &" <> num fid) ("GameObject:" : ls)
+      let obj fid ls = object fid ("--- !u!1 &" <> num fid) ("GameObject:" : ls)
           target = obj 200 []
           user = obj 300 ["  m_Target: {fileID: 200}"]
       snd (mergeUnity (UnityFile [] [target]) (UnityFile [] []) (UnityFile [] [target, user]))
@@ -158,12 +162,16 @@ main = hspec $ do
         `shouldBe` Left "not a Unity YAML file"
 
     it "does not blame the merge for a reference that was already broken" $ do
-      let x = UnityFile [] [UnityObject 1 "--- !u!1 &1" ["GameObject:", "  m_Ref: {fileID: 9}"]]
+      let x = UnityFile [] [object 1 "--- !u!1 &1" ["GameObject:", "  m_Ref: {fileID: 9}"]]
       snd (mergeUnity x x x) `shouldBe` []
+
+    it "finds a field's references from the bytes as from its lines" $ property $ \(Scene x) ->
+      and [ fieldRefs key o == refsIn key (fields o)
+          | o <- fileObjects x, key <- ["m_Children", "m_Father", "a", "b"] ]
 
     it "flags a child left under two parents when both sides moved it" $ do
       let tr :: FileId -> FileId -> [FileId] -> UnityObject
-          tr fid father kids = UnityObject fid ("--- !u!4 &" <> num fid)
+          tr fid father kids = object fid ("--- !u!4 &" <> num fid)
             ("Transform:" : ("  m_Father: {fileID: " <> num father <> "}")
               : if null kids then ["  m_Children: []"]
                 else "  m_Children:" : [ "  - {fileID: " <> num k <> "}" | k <- kids ])
@@ -183,14 +191,14 @@ main = hspec $ do
       in windowsEndings text || null ls ==> withCR (withoutCR text) == text
 
     it "merges inside nested blocks, at any depth" $ do
-      let nested x y = UnityFile [] [UnityObject 1 "--- !u!1 &1"
+      let nested x y = UnityFile [] [object 1 "--- !u!1 &1"
             [ "Thing:", "  m_Block:", "    m_Inner:", "      x: " <> x, "      y: " <> y, "    z: 1" ]]
       mergeUnity (nested "0" "0") (nested "1" "0") (nested "0" "2") `shouldBe` (nested "1" "2", [])
       snd (mergeUnity (nested "0" "0") (nested "1" "0") (nested "2" "0")) `shouldBe`
         [FieldConflict 1 "m_Block.m_Inner.x" (Just ["      x: 1"]) (Just ["      x: 2"])]
 
     it "does not mix two edits of a wrapped string" $ do
-      let text a = UnityFile [] [UnityObject 1 "--- !u!1 &1"
+      let text a = UnityFile [] [object 1 "--- !u!1 &1"
             [ "Thing:", "  m_Text: 'first line", "    " <> a <> ": second'" ]]
       map (\c -> case c of { FieldConflict _ key _ _ -> key; _ -> "" })
         (snd (mergeUnity (text "x") (text "y") (text "z"))) `shouldBe` ["m_Text"]
@@ -211,16 +219,16 @@ main = hspec $ do
 -- | A one-object scene: a GameObject with a name and an x position.
 player :: B.ByteString -> B.ByteString -> UnityFile
 player name x = UnityFile ["%YAML 1.1"]
-  [UnityObject 100 "--- !u!1 &100" ["GameObject:", "  m_Name: " <> name, "  m_X: " <> x]]
+  [object 100 "--- !u!1 &100" ["GameObject:", "  m_Name: " <> name, "  m_X: " <> x]]
 
 -- | A one-object scene: a Transform with the given children.
 parent :: [Int] -> UnityFile
-parent kids = UnityFile [] [UnityObject 1 "--- !u!4 &1"
+parent kids = UnityFile [] [object 1 "--- !u!4 &1"
   ("Transform:" : "  m_Children:" : [ "  - {fileID: " <> num k <> "}" | k <- kids ])]
 
 -- | A one-object scene: a prefab instance overriding the given properties.
 prefab :: [(B.ByteString, B.ByteString)] -> UnityFile
-prefab overrides = UnityFile [] [UnityObject 1 "--- !u!1001 &1" (
+prefab overrides = UnityFile [] [object 1 "--- !u!1001 &1" (
   [ "PrefabInstance:", "  m_Modification:", "    serializedVersion: 3", "    m_Modifications:" ]
   ++ concat [ [ "    - target: {fileID: 5, guid: abc, type: 3}", "      propertyPath: " <> p
               , "      value: " <> v, "      objectReference: {fileID: 0}" ] | (p, v) <- overrides ]
@@ -231,12 +239,12 @@ prefab overrides = UnityFile [] [UnityObject 1 "--- !u!1001 &1" (
 newtype Scene = Scene UnityFile deriving Show
 
 instance Arbitrary Scene where
-  arbitrary = Scene . UnityFile ["%YAML 1.1"] <$> listOf object
+  arbitrary = Scene . UnityFile ["%YAML 1.1"] <$> listOf randomObject
     where
-      object = do
+      randomObject = do
         fid <- choose (1, 6)
         cls <- elements ["1", "4"]
         body <- listOf (elements
           [ "  a: 1", "  a: 2", "  b: 1", "  m_Father: {fileID: 2}", "  m_Children:", "  m_Children: []"
           , "  - {fileID: 3}", "  - {fileID: 9}", "    deep: 1" ])
-        pure (UnityObject fid ("--- !u!" <> cls <> " &" <> num fid) ("GameObject:" : body))
+        pure (object fid ("--- !u!" <> cls <> " &" <> num fid) ("GameObject:" : body))

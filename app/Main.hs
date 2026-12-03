@@ -8,7 +8,7 @@ module Main (main) where
 import qualified Data.ByteString.Char8 as B
 import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (..), exitSuccess)
-import System.IO (hPutStrLn, hSetBinaryMode, stderr)
+import System.IO (IOMode (..), hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
 import Unity.Merge
 import Unity.Report
 import Unity.Yaml
@@ -39,7 +39,7 @@ run basePath oursPath theirsPath displayName =
         -- them reads the whole merged result, so a failure while merging
         -- can never leave a half-written file behind.
         parsed out (Right [base, ours, theirs]) = length conflicts `seq`
-            B.writeFile oursPath (out (renderUnity merged)) >> done conflicts where
+            write (map out (renderChunks merged)) >> done conflicts where
                 (merged, conflicts) = mergeUnity base ours theirs
                 done [] = exitSuccess
                 done cs = hPutStrLn stderr ("unity-merge: " ++ displayName
@@ -47,6 +47,7 @@ run basePath oursPath theirsPath displayName =
                     >> mapM_ (B.hPutStrLn stderr . B.append (B.pack "  ")) (report merged theirs cs)
                     >> exitWith (ExitFailure 1)
         parsed _ (Right _) = error "unreachable"
+        write chunks = withBinaryFile oursPath WriteMode (\h -> mapM_ (B.hPut h) chunks)
 
 error2 :: String -> IO ()
 error2 err = hPutStrLn stderr err >> exitWith (ExitFailure 2)
