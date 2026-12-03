@@ -4,7 +4,9 @@
 --
 -- For one repository (the default), the config is the repository's own and
 -- the patterns go in its .gitattributes, to be committed for the team. With
--- --global, both are the user's, and every repository uses the driver.
+-- --local, the patterns go in .git/info/attributes instead: this clone only,
+-- nothing to commit. With --global, both are the user's, and every
+-- repository uses the driver.
 module Install (Scope (..), install, uninstall) where
 
 import qualified Data.ByteString.Char8 as B
@@ -15,7 +17,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Process (readProcessWithExitCode)
 
-data Scope = Repo | Global
+data Scope = Repo | Local | Global
 
 -- | The files git hands to unity-merge.
 patterns :: [B.ByteString]
@@ -36,6 +38,9 @@ install scope = attributesFile scope >>= \file -> getExecutablePath >>= \exe ->
             [ "unity-merge is set up for this repository (" ++ exe ++ ")."
             , "Commit " ++ file ++ " so the team merges the same files;"
             , "each teammate runs `unity-merge install` once in their clone." ]
+        done Local file exe =
+            [ "unity-merge is set up for this clone only (" ++ exe ++ "):"
+            , "nothing to commit, the file patterns are in " ++ file ++ "." ]
         done Global file exe =
             [ "unity-merge is set up for all your repositories (" ++ exe ++ ")."
             , "File patterns are in " ++ file ++ "." ]
@@ -54,8 +59,8 @@ gitConfig scope args = readProcessWithExitCode "git" ("config" : flag scope ++ a
     checked (_, _, err) = failWith ("git config failed: " ++ err)
 
 flag :: Scope -> [String]
-flag Repo = ["--local"]
 flag Global = ["--global"]
+flag _ = ["--local"]
 
 -- | Where the file patterns go: the repository's .gitattributes, or the
 -- user's attributes file (core.attributesFile, else git's default one).
@@ -63,6 +68,10 @@ attributesFile :: Scope -> IO FilePath
 attributesFile Repo = readProcessWithExitCode "git" ["rev-parse", "--show-toplevel"] "" >>= root where
     root (ExitSuccess, out, _) = pure (takeWhile (`notElem` ("\r\n" :: String)) out </> ".gitattributes")
     root _ = failWith "not inside a git repository (use --global to set up all repositories)"
+attributesFile Local = readProcessWithExitCode "git" ["rev-parse", "--path-format=absolute", "--git-path", "info/attributes"] ""
+    >>= found where
+        found (ExitSuccess, out, _) = pure (takeWhile (`notElem` ("\r\n" :: String)) out)
+        found _ = failWith "not inside a git repository (use --global to set up all repositories)"
 attributesFile Global = readProcessWithExitCode "git" ["config", "--global", "--get", "core.attributesFile"] ""
     >>= configured where
         configured (ExitSuccess, out, _) | path@(_ : _) <- takeWhile (`notElem` ("\r\n" :: String)) out =

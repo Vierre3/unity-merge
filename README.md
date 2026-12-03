@@ -44,13 +44,21 @@ then runs `unity-merge install` once in their clone. Or set it up once for all y
 unity-merge install --global
 ```
 
+To try it first without changing anything the team sees, set it up for your clone only: the
+patterns go in `.git/info/attributes`, which git never commits.
+
+```bash
+unity-merge install --local
+```
+
 Git now calls `unity-merge` automatically during `merge`, `pull` and `rebase`.
 Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr with the object's type,
 fileID and name, the field, and what each side has there that the other lacks; "ours" is kept.
 A file that is not Unity YAML (a binary, a Git LFS pointer, another program's `.asset`) is merged
 by git's normal line merge, exactly as without the tool.
 
-To stop using it: `unity-merge uninstall` (or `unity-merge uninstall --global`), then delete the
+To stop using it: `unity-merge uninstall` (or `uninstall --local` / `uninstall --global`, matching
+how you installed it), then delete the
 binary if you want it gone.
 
 ## Build from source

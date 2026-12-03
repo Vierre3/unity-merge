@@ -3,7 +3,8 @@
 A 3-way git merge driver for Unity YAML files (`.unity`, `.prefab`, `.asset`), in Haskell.
 Git calls it as `unity-merge %O %A %B %P` (base, ours, theirs, path); it writes the
 result into `%A` and exits 0 (clean) or 1 (conflicts, listed on stderr; 2 = usage error).
-`unity-merge install [--global]` / `uninstall [--global]` set git up to use it, or stop.
+`unity-merge install [--local | --global]` / `uninstall [...]` set git up to use it, or stop
+(`--local`: this clone only, patterns in `.git/info/attributes`, nothing to commit).
 
 Goal: fix Unity scenes that git's line-based merge silently breaks, and become an
 open alternative to Unity's closed-source UnityYAMLMerge.

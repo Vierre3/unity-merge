@@ -20,8 +20,10 @@ import Unity.Yaml
 main :: IO ()
 main = hSetBinaryMode stderr True >> getArgs >>= args where
     args ["install"] = install Repo
+    args ["install", "--local"] = install Local
     args ["install", "--global"] = install Global
     args ["uninstall"] = uninstall Repo
+    args ["uninstall", "--local"] = uninstall Local
     args ["uninstall", "--global"] = uninstall Global
     args ["--version"] = putStrLn (showVersion version)
     args [b, o, t] = run b o t o
@@ -32,9 +34,10 @@ usage :: String
 usage = unlines
     [ "unity-merge " ++ showVersion version ++ ": a git merge driver for Unity scenes and prefabs"
     , ""
-    , "  unity-merge install             use it in this repository"
+    , "  unity-merge install             use it in this repository (commit .gitattributes)"
+    , "  unity-merge install --local     use it in this clone only, nothing to commit"
     , "  unity-merge install --global    use it in all your repositories"
-    , "  unity-merge uninstall [--global]  stop using it"
+    , "  unity-merge uninstall [--local | --global]  stop using it"
     , "  unity-merge BASE OURS THEIRS [PATH]  merge (what git runs)" ]
 
 run :: FilePath -> FilePath -> FilePath -> String -> IO ()
