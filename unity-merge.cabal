@@ -1,0 +1,54 @@
+cabal-version: 1.12
+
+-- This file has been generated from package.yaml by hpack version 0.38.1.
+--
+-- see: https://github.com/sol/hpack
+
+name:           unity-merge
+version:        0.1.0.0
+synopsis:       A 3-way merge driver for Unity YAML scenes and prefabs
+license:        MIT
+build-type:     Simple
+
+library
+  exposed-modules:
+      Unity.Merge
+      Unity.Yaml
+  other-modules:
+      Paths_unity_merge
+  hs-source-dirs:
+      src
+  ghc-options: -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
+  build-depends:
+      base >=4.7 && <5
+    , containers >=0.6
+  default-language: Haskell2010
+
+executable unity-merge
+  main-is: Main.hs
+  other-modules:
+      Paths_unity_merge
+  hs-source-dirs:
+      app
+  ghc-options: -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
+  build-depends:
+      base >=4.7 && <5
+    , containers >=0.6
+    , unity-merge
+  default-language: Haskell2010
+
+test-suite unity-merge-test
+  type: exitcode-stdio-1.0
+  main-is: Spec.hs
+  other-modules:
+      Paths_unity_merge
+  hs-source-dirs:
+      test
+  ghc-options: -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
+  build-depends:
+      QuickCheck
+    , base >=4.7 && <5
+    , containers >=0.6
+    , hspec
+    , unity-merge
+  default-language: Haskell2010

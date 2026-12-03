@@ -1,0 +1,33 @@
+name:                unity-merge
+version:             0.1.0.0
+synopsis:            A 3-way merge driver for Unity YAML scenes and prefabs
+license:             MIT
+
+dependencies:
+- base >= 4.7 && < 5
+- containers >= 0.6
+
+ghc-options:
+- -Wall
+- -Wcompat
+- -Wincomplete-uni-patterns
+- -Wincomplete-record-updates
+
+library:
+  source-dirs: src
+
+executables:
+  unity-merge:
+    main:        Main.hs
+    source-dirs: app
+    dependencies:
+    - unity-merge
+
+tests:
+  unity-merge-test:
+    main:        Spec.hs
+    source-dirs: test
+    dependencies:
+    - unity-merge
+    - hspec
+    - QuickCheck
