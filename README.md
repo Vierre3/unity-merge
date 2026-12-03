@@ -7,7 +7,53 @@ Git merges text line by line. Unity files are lists of objects identified by
 the files into objects and merges them **object by object**, then checks that
 no reference points to a deleted object.
 
-## Build & test
+## Install
+
+**Linux / macOS**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vierre3/unity-merge/main/install.sh | sh
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/Vierre3/unity-merge/main/install.ps1 | iex
+```
+
+Both download the ready-built binary from the latest
+[release](https://github.com/Vierre3/unity-merge/releases) (Linux and macOS on Intel or ARM,
+Windows on x86-64). You can also download it from there by hand and put it anywhere on your PATH;
+on macOS, a file downloaded with a browser first needs `xattr -d com.apple.quarantine unity-merge`.
+
+## Use it
+
+Unity settings first: *Asset Serialization = Force Text*, *Version Control = Visible Meta Files*.
+
+In a Unity repository:
+
+```bash
+unity-merge install
+```
+
+This registers the merge driver in the repository's git config and adds the Unity file patterns
+(`*.unity`, `*.prefab`, `*.asset`) to its `.gitattributes`. Commit `.gitattributes`; each teammate
+then runs `unity-merge install` once in their clone. Or set it up once for all your repositories:
+
+```bash
+unity-merge install --global
+```
+
+Git now calls `unity-merge` automatically during `merge`, `pull` and `rebase`.
+Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr with the object's type,
+fileID and name, the field, and what each side has there that the other lacks; "ours" is kept.
+A file that is not Unity YAML (a binary, a Git LFS pointer, another program's `.asset`) is merged
+by git's normal line merge, exactly as without the tool.
+
+To stop using it: `unity-merge uninstall` (or `unity-merge uninstall --global`), then delete the
+binary if you want it gone.
+
+## Build from source
 
 ```bash
 stack build
@@ -15,27 +61,9 @@ stack test
 stack install   # copies unity-merge to ~/.local/bin
 ```
 
-## Use it in a Unity repo
-
-Unity settings first: *Asset Serialization = Force Text*, *Version Control = Visible Meta Files*.
-
-`.gitattributes` (commit it):
-
-```
-*.unity   merge=unityyaml
-*.prefab  merge=unityyaml
-*.asset   merge=unityyaml
-```
-
-Once per clone:
-
-```bash
-git config merge.unityyaml.driver "unity-merge %O %A %B %P"
-```
-
-Git now calls `unity-merge` automatically during `merge`, `pull` and `rebase`.
-Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr with the object's type,
-fileID and name, the field, and what each side has there that the other lacks; "ours" is kept.
+A release is made by pushing a version tag: `git tag v0.1.0 && git push origin v0.1.0`.
+GitHub Actions then tests and builds every binary and attaches it to the release; every push
+is also tested on Linux, macOS and Windows.
 
 ## If a result looks wrong
 
@@ -56,9 +84,6 @@ Tip: `git merge --no-commit <branch>` stops before committing, so you can look f
 
 After fixing a file by hand, `git add F` and commit as usual. If the merge is already
 committed, `git checkout <merge-commit>^1 -- F` brings back your pre-merge version of a file.
-
-The tool refuses (exit 2, your file untouched, git reports a conflict) anything that is not
-Unity YAML: binary assets, Git LFS pointers.
 
 ## Current rules (milestone 1)
 

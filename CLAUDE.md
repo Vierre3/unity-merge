@@ -2,7 +2,8 @@
 
 A 3-way git merge driver for Unity YAML files (`.unity`, `.prefab`, `.asset`), in Haskell.
 Git calls it as `unity-merge %O %A %B %P` (base, ours, theirs, path); it writes the
-result into `%A` and exits 0 (clean), 1 (conflicts, listed on stderr) or 2 (bad input/usage).
+result into `%A` and exits 0 (clean) or 1 (conflicts, listed on stderr; 2 = usage error).
+`unity-merge install [--global]` / `uninstall [--global]` set git up to use it, or stop.
 
 Goal: fix Unity scenes that git's line-based merge silently breaks, and become an
 open alternative to Unity's closed-source UnityYAMLMerge.
@@ -10,6 +11,11 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 ## Commands
 
 - `stack build` / `stack test` / `stack install` (resolver lts-23.3, GHC 9.8.4)
+- Release: push a `v*` tag; `.github/workflows/release.yml` builds Linux/macOS (x86-64, ARM) and
+  Windows binaries and attaches them to the release. `ci.yml` tests every push on all three.
+  `install.sh` / `install.ps1` download the latest release binary.
+  `.github/actions/stack` installs stack and restores the caches (GHC, dependencies, `.stack-work`)
+  per runner image; CI uses the release's images so both share them.
 - Edit `package.yaml`, not `unity-merge.cabal` (hpack regenerates it).
 
 ## Layout
@@ -36,6 +42,8 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 - `src/Unity/Report.hs`: `report` turns conflicts into text (object type, fileID, name, field,
   and the lines each side has that the other lacks).
 - `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
+- `app/Install.hs`: `install` / `uninstall`: the driver in git config (local or global, with the
+  binary's full path) and the patterns in `.gitattributes` or the user's attributes file.
   Line endings are handled here once: `\r` is stripped before parsing (`withoutCR`) and put back
   on every line if ours had it (`withCR`), so the merge code never sees `\r`.
 - Memory: an object's body is one `ByteString` slice of the file as read (`objText`); `objBody`
@@ -56,7 +64,8 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 - Safety first: `mergeUnity x x x == (x, [])` and "only one side changed gives that side" must hold
   for any input, including broken ones (repeated fileIDs or field names); the randomized tests in
   `test/Spec.hs` check this. `mergeKeyed` ranks repeated keys so nothing is ever dropped.
-- Input that is not Unity YAML (first line not `%YAML`) is refused with exit 2. Files are read
+- Input that is not Unity YAML (first line not `%YAML`) is merged with `git merge-file`, exactly
+  as git would without the driver, so a global install is safe in any repository. Files are read
   and written as bytes, so the locale git runs the driver with does not matter.
 - Every new merge rule gets a test; prefer QuickCheck properties for generic rules and
   fixtures taken from real broken Unity merges for regressions.

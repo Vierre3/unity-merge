@@ -1,0 +1,28 @@
+# Build and run the tests on Linux, macOS and Windows for every push and pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release's images (release.yml), so both share their caches.
+        os: [ubuntu-22.04, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/stack
+
+      - run: stack test
+
+      - name: Save project build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .stack-work
+          key: ${{ env.STACK_WORK_KEY }}

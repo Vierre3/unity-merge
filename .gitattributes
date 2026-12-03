@@ -1,0 +1,4 @@
+# Keep line endings as they are on every system (the test fixtures and
+# install.sh must stay LF, also in a Windows checkout).
+* text=auto eol=lf
+*.ps1 text eol=crlf

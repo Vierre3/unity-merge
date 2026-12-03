@@ -29,6 +29,7 @@ library
 executable unity-merge
   main-is: Main.hs
   other-modules:
+      Install
       Paths_unity_merge
   hs-source-dirs:
       app
@@ -37,6 +38,9 @@ executable unity-merge
       base >=4.7 && <5
     , bytestring >=0.11
     , containers >=0.6
+    , directory
+    , filepath
+    , process
     , unity-merge
   default-language: Haskell2010
 

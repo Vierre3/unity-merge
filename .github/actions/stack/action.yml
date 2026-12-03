@@ -1,0 +1,57 @@
+# Stack with everything it downloads or builds kept between runs: GHC (and
+# MSYS2 on Windows), the compiled dependencies, and the project's own build.
+# Caches are per runner image (ImageOS), so CI and releases built on the
+# same image share them, and a binary is never built from another system's
+# objects. Workflows call this, run stack, then save .stack-work under
+# STACK_WORK_KEY with "if: always()", so it is kept even when tests fail.
+name: Stack with caches
+description: Install stack, restore its caches and build the dependencies.
+
+runs:
+  using: composite
+  steps:
+    # The runner image (ubuntu22, macos14, win22...) names the caches; it is
+    # a machine variable, so a shell step passes it to the expressions below.
+    - shell: bash
+      run: |
+        echo "CACHE_IMAGE=$ImageOS-${{ runner.arch }}" >> "$GITHUB_ENV"
+        echo "STACK_WORK_KEY=stack-work-$ImageOS-${{ runner.arch }}-${{ github.sha }}" >> "$GITHUB_ENV"
+
+    - uses: haskell-actions/setup@v2
+      id: setup
+      with:
+        enable-stack: true
+        stack-no-global: true
+
+    # GHC and the dependencies: only change when stack.yaml or the
+    # dependency list does. On Windows, stack keeps GHC and MSYS2 outside
+    # its root, in AppData\Local\Programs\stack.
+    - uses: actions/cache/restore@v4
+      id: deps
+      with:
+        path: |
+          ${{ steps.setup.outputs.stack-root }}
+          ~/AppData/Local/Programs/stack
+        key: stack-deps-${{ env.CACHE_IMAGE }}-${{ hashFiles('stack.yaml', 'stack.yaml.lock', 'package.yaml') }}
+        restore-keys: stack-deps-${{ env.CACHE_IMAGE }}-
+
+    - shell: bash
+      run: stack build --test --only-dependencies
+
+    # Saved right away, so a later failure does not lose it.
+    - if: steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ steps.setup.outputs.stack-root }}
+          ~/AppData/Local/Programs/stack
+        key: ${{ steps.deps.outputs.cache-primary-key }}
+
+    # The project's own build: restored from the closest earlier run, so
+    # only the changed modules are compiled again. The workflow saves it
+    # under STACK_WORK_KEY at the end.
+    - uses: actions/cache/restore@v4
+      with:
+        path: .stack-work
+        key: ${{ env.STACK_WORK_KEY }}
+        restore-keys: stack-work-${{ env.CACHE_IMAGE }}-

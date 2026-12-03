@@ -1,4 +1,4 @@
--- | Git merge driver entry point.
+-- | Git merge driver entry point, and its setup commands.
 --
 -- Git calls:  unity-merge %O %A %B %P
 --   %O = base (common ancestor), %A = ours, %B = theirs, %P = path in repo.
@@ -6,18 +6,36 @@
 module Main (main) where
 
 import qualified Data.ByteString.Char8 as B
+import Data.Version (showVersion)
+import Install
+import Paths_unity_merge (version)
 import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (..), exitSuccess)
-import System.IO (IOMode (..), hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
+import System.IO (IOMode (..), hPutStr, hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
+import System.Process (readProcessWithExitCode)
 import Unity.Merge
 import Unity.Report
 import Unity.Yaml
 
 main :: IO ()
 main = hSetBinaryMode stderr True >> getArgs >>= args where
+    args ["install"] = install Repo
+    args ["install", "--global"] = install Global
+    args ["uninstall"] = uninstall Repo
+    args ["uninstall", "--global"] = uninstall Global
+    args ["--version"] = putStrLn (showVersion version)
     args [b, o, t] = run b o t o
     args [b, o, t, p] = run b o t p
-    args _ = error2 "usage: unity-merge BASE OURS THEIRS [PATH]"
+    args _ = putStr usage >> exitWith (ExitFailure 2)
+
+usage :: String
+usage = unlines
+    [ "unity-merge " ++ showVersion version ++ ": a git merge driver for Unity scenes and prefabs"
+    , ""
+    , "  unity-merge install             use it in this repository"
+    , "  unity-merge install --global    use it in all your repositories"
+    , "  unity-merge uninstall [--global]  stop using it"
+    , "  unity-merge BASE OURS THEIRS [PATH]  merge (what git runs)" ]
 
 run :: FilePath -> FilePath -> FilePath -> String -> IO ()
 run basePath oursPath theirsPath displayName =
@@ -33,8 +51,9 @@ run basePath oursPath theirsPath displayName =
             | otherwise = text
         endings True = withCR
         endings False = id
-        -- Not a Unity YAML file we understand: let git treat it as a conflict.
-        parsed _ (Left err) = error2 ("unity-merge: " ++ displayName ++ ": " ++ err)
+        -- Not a Unity YAML file: merge it as git would have without us.
+        parsed _ (Left err) = hPutStrLn stderr ("unity-merge: " ++ displayName ++ ": " ++ err
+            ++ ", using git's line merge") >> lineMerge
         -- The conflicts are counted before the file is opened: finding
         -- them reads the whole merged result, so a failure while merging
         -- can never leave a half-written file behind.
@@ -48,6 +67,9 @@ run basePath oursPath theirsPath displayName =
                     >> exitWith (ExitFailure 1)
         parsed _ (Right _) = error "unreachable"
         write chunks = withBinaryFile oursPath WriteMode (\h -> mapM_ (B.hPut h) chunks)
-
-error2 :: String -> IO ()
-error2 err = hPutStrLn stderr err >> exitWith (ExitFailure 2)
+        lineMerge = readProcessWithExitCode "git"
+            ["merge-file", "-L", "ours", "-L", "base", "-L", "theirs", oursPath, basePath, theirsPath] ""
+            >>= \(code, _, err) -> hPutStr stderr err >> exitWith (clean code)
+        -- git merge-file exits with the number of conflicts.
+        clean ExitSuccess = ExitSuccess
+        clean _ = ExitFailure 1

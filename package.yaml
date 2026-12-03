@@ -23,6 +23,9 @@ executables:
     source-dirs: app
     dependencies:
     - unity-merge
+    - directory
+    - filepath
+    - process
 
 tests:
   unity-merge-test:

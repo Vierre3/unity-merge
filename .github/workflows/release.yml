@@ -1,0 +1,52 @@
+# On a version tag (git tag v0.1.0 && git push origin v0.1.0): test, build a
+# binary for each system and attach it to the GitHub release of that tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04,     name: linux-x86_64 }    # older glibc: runs on more distributions
+          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          - { os: macos-14,         name: macos-arm64 }
+          - { os: macos-13,         name: macos-x86_64 }
+          - { os: windows-latest,   name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/stack
+
+      - run: stack test
+
+      - run: stack build --copy-bins --local-bin-path dist
+
+      - name: Name the binary after its system
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp dist/unity-merge.exe "unity-merge-${{ matrix.name }}.exe"
+          else
+            cp dist/unity-merge "unity-merge-${{ matrix.name }}"
+            strip "unity-merge-${{ matrix.name }}"
+          fi
+
+      - name: Save project build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .stack-work
+          key: ${{ env.STACK_WORK_KEY }}
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: unity-merge-${{ matrix.name }}*
