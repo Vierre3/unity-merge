@@ -6,44 +6,40 @@
 module Main (main) where
 
 import System.Environment (getArgs)
-import System.Exit (exitWith, ExitCode (..))
+import System.Exit (exitWith, ExitCode (..), exitSuccess)
 import System.IO (hPutStrLn, readFile', stderr)
 import Unity.Merge
 import Unity.Yaml
 
 main :: IO ()
-main = do
-  args <- getArgs
-  case args of
-    [b, o, t]    -> run b o t o
-    [b, o, t, p] -> run b o t p
-    _ -> do
-      hPutStrLn stderr "usage: unity-merge BASE OURS THEIRS [PATH]"
-      exitWith (ExitFailure 2)
+main = getArgs >>= args where
+    args [b, o, t] = run b o t o
+    args [b, o, t, p] = run b o t p
+    args _ = error2 "usage: unity-merge BASE OURS THEIRS [PATH]"
 
 run :: FilePath -> FilePath -> FilePath -> String -> IO ()
-run basePath oursPath theirsPath displayName = do
-  -- readFile' is strict: we overwrite oursPath below, so read it fully first.
-  parsed <- traverse (fmap parseUnity . readFile') [basePath, oursPath, theirsPath]
-  case sequence parsed of
-    Left err -> do
-      -- Not a Unity YAML file we understand: let git treat it as a conflict.
-      hPutStrLn stderr ("unity-merge: " ++ displayName ++ ": " ++ err)
-      exitWith (ExitFailure 2)
-    Right [base, ours, theirs] -> do
-      let (merged, conflicts) = mergeUnity base ours theirs
-      writeFile oursPath (renderUnity merged)
-      if null conflicts
-        then exitWith ExitSuccess
-        else do
-          hPutStrLn stderr ("unity-merge: " ++ displayName ++ ": "
-                            ++ show (length conflicts) ++ " conflict(s)")
-          mapM_ (hPutStrLn stderr . ("  " ++) . describe) conflicts
-          exitWith (ExitFailure 1)
-    Right _ -> error "unreachable"
+run basePath oursPath theirsPath displayName =
+    -- readFile' is strict: we overwrite oursPath below, so read it fully first.
+    traverse ((<$>) parseUnity . readFile') [basePath, oursPath, theirsPath]
+        >>= parsed . sequence where
+            -- Not a Unity YAML file we understand: let git treat it as a conflict.
+            parsed (Left err) = error2 ("unity-merge: " ++ displayName ++ ": " ++ err)
+            parsed (Right [base, ours, theirs]) =
+                (\(merged, conflicts) -> writeFile oursPath (renderUnity merged)
+                    >> files conflicts) $ mergeUnity base ours theirs
+            parsed (Right _) = error "unreachable"
+
+            files [] = exitSuccess
+            files conflicts = hPutStrLn stderr ("unity-merge: " ++ displayName
+                ++ ": " ++ show (length conflicts) ++ " conflict(s)")
+                >> traverse (hPutStrLn stderr . ("  " ++) . describe) conflicts -- mapM_
+                >> exitWith (ExitFailure 1)
 
 describe :: Conflict -> String
 describe (BothChanged fid) =
-  "object &" ++ show fid ++ " changed on both sides (kept ours)"
+    "object &" ++ show fid ++ " changed on both sides (kept ours)"
 describe (DanglingRef from to) =
-  "object &" ++ show from ++ " references missing object &" ++ show to
+    "object &" ++ show from ++ " references missing object &" ++ show to
+
+error2 :: String -> IO ()
+error2 err = hPutStrLn stderr err >> exitWith (ExitFailure 2)
