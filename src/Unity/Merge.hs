@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | Three-way merge of Unity files, object by object, then field by field.
 --
 -- For every fileId we look at its base / ours / theirs versions and apply
@@ -15,9 +16,10 @@ module Unity.Merge
     ) where
 
 import Data.Bifunctor (first)
+import qualified Data.ByteString.Char8 as B
 import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (isInfixOf, isPrefixOf, mapAccumL, stripPrefix, tails)
+import Data.List (mapAccumL)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as Set
@@ -28,9 +30,9 @@ data Conflict
     | DeletedByThem FileId   -- ^ we changed the object, they deleted it (ours is kept)
     -- | Both sides changed this field of the object differently (ours is
     -- kept). Carries ours' and theirs' lines; Nothing = field removed.
-    | FieldConflict FileId String (Maybe [String]) (Maybe [String])
+    | FieldConflict FileId B.ByteString (Maybe [Line]) (Maybe [Line])
     -- | A field of object X references fileId Y, which no longer exists.
-    | DanglingRef FileId String FileId
+    | DanglingRef FileId B.ByteString FileId
     -- | Transform X lists Y as a child, but Y's m_Father is another object.
     | StrayChild FileId FileId
     deriving (Eq, Ord, Show)
@@ -93,7 +95,7 @@ renumber :: UnityFile -> UnityFile -> UnityFile -> UnityFile
 renumber base ours theirs
     | Map.null moves = theirs
     | otherwise = theirs { fileObjects = map rename (fileObjects theirs) } where
-        kind = take 2 . words . objHeader   -- "---" and the class, "!u!65"
+        kind = take 2 . B.words . objHeader   -- "---" and the class, "!u!65"
         index f = Map.fromList [ (objId x, kind x) | x <- fileObjects f ]
         (b, o) = (index base, index ours)
         clashes = [ objId x | x <- fileObjects theirs, Map.notMember (objId x) b
@@ -103,21 +105,26 @@ renumber base ours theirs
         pick taken old = (Set.insert new taken, (old, new)) where
             new = until (`Set.notMember` taken) (+ 1) (old + 1)
         rename x = case Map.lookup (objId x) moves of
-            Just new -> UnityObject new (swap ("&" ++ show (objId x)) ("&" ++ show new) (objHeader x)) body
+            Just new -> UnityObject new (swap ("&" <> num (objId x)) ("&" <> num new) (objHeader x)) body
             Nothing -> x { objBody = body }
             where body = map line (objBody x)
         line l
-            | "guid:" `isInfixOf` l = l
+            | "guid:" `B.isInfixOf` l = l
             | otherwise = foldr relink l [ (old, new) | old <- localRefs l, Just new <- [Map.lookup old moves] ]
-        relink (old, new) = swap ("fileID: " ++ show old) ("fileID: " ++ show new)
+        relink (old, new) = swap ("fileID: " <> num old) ("fileID: " <> num new)
+        num = B.pack . show
 
 -- | Replace a number written after some prefix, wherever it is not just
 -- the beginning of a longer number.
-swap :: String -> String -> String -> String
+swap :: Line -> Line -> Line -> Line
 swap from to = go where
-    go s | Just rest <- stripPrefix from s, not (any isDigit (take 1 rest)) = to ++ go rest
-    go (c : cs) = c : go cs
-    go [] = []
+    go s = edit (B.breakSubstring from s)
+    edit (before, found)
+        | B.null found = before
+        | digitFirst rest = before <> from <> go rest
+        | otherwise = before <> to <> go rest
+        where rest = B.drop (B.length from) found
+    digitFirst = maybe False (isDigit . fst) . B.uncons
 
 -- | One object. When both sides changed it, merge its fields instead; a
 -- missing base (both sides added it) counts as an object with no fields.
@@ -134,41 +141,42 @@ mergeObject fid b o t = settle (both o t) b o t where
 -- it, look inside: a list whose items have an identity is merged item by
 -- item, a block of fields (a "key:" line, then fields indented deeper)
 -- field by field, at any depth. Anything else is a conflict.
-mergeField :: FileId -> Int -> String -> String -> Maybe Field -> Maybe Field -> Maybe Field
+mergeField :: FileId -> Int -> B.ByteString -> B.ByteString -> Maybe Field -> Maybe Field -> Maybe Field
     -> Merged Field
 mergeField fid n parent key b o t = settle (inside o t) b o t where
-    path = parent ++ key
+    path = parent <> key
     inside (Just o') (Just t')
         | Just size <- lookup key keyedLists, Just os <- items o', Just ts <- items t' =
             first (\is -> Just (key, list (concat is)))
                 $ mergeKeyed (take size) item (fromMaybe [] (b >>= items)) os ts
         | Just header <- block o', Just _ <- block t' =
             first (\fs -> Just (key, header : concatMap snd fs))
-                $ mergeKeyed fst (mergeField fid (n + 2) (path ++ ".")) (sub b) (sub o) (sub t)
+                $ mergeKeyed fst (mergeField fid (n + 2) (path <> ".")) (sub b) (sub o) (sub t)
     inside _ _ = (o, [FieldConflict fid path (snd <$> o) (snd <$> t)])
 
-    pad = replicate n ' '
+    pad = B.replicate n ' '
     -- A block's "key:" line; a value on that line, or a deeper line that is
     -- not a field (a wrapped string, say), is not a block.
     block (_, header : next : _)
-        | header == pad ++ key ++ ":" && isFieldAt (n + 2) next = Just header
+        | header == pad <> key <> ":" && isFieldAt (n + 2) next = Just header
     block _ = Nothing
     sub = maybe [] (fieldsAt (n + 2) . drop 1 . snd)
     -- The items of a list: groups of lines, each starting with "- ".
     items (_, ls) = case drop 1 ls of
-        is | all ((pad ++ "- ") `isPrefixOf`) (take 1 is) -> Just (cut ((pad ++ "- ") `isPrefixOf`) is)
+        is | all dash (take 1 is) -> Just (cut dash is)
         _ -> Nothing
+    dash = ((pad <> "- ") `B.isPrefixOf`)
     item k b' o' t' = settle (o', [FieldConflict fid (entry k) o' t']) b' o' t'
-    entry k = maybe path ("override of " ++) (stripPrefix (pad ++ "  propertyPath: ") (last k))
-    list [] = [pad ++ key ++ ": []"]
-    list is = (pad ++ key ++ ":") : is
+    entry k = maybe path ("override of " <>) (B.stripPrefix (pad <> "  propertyPath: ") (last k))
+    list [] = [pad <> key <> ": []"]
+    list is = (pad <> key <> ":") : is
 
 -- | Lists whose items have an identity, so they merge item by item: the
 -- number of lines that identify an item. m_Children and the like are sets
 -- of references; a prefab instance's m_Modifications has one item per
 -- overridden property, identified by its target and propertyPath. Other
 -- lists are positional (m_Materials: one slot per line) and are not here.
-keyedLists :: [(String, Int)]
+keyedLists :: [(B.ByteString, Int)]
 keyedLists = [("m_Children", 1), ("m_Component", 1), ("m_Roots", 1), ("m_Modifications", 2)]
 
 -- | What keyed lists do with one-line items: a three-way merge of sets kept
@@ -188,7 +196,7 @@ danglingRefs f =
     , ref <- concatMap missing ls ] where
         ids = Set.fromList (map objId (fileObjects f))
         missing line
-            | "guid:" `isInfixOf` line = []   -- refs with a guid point to other assets
+            | "guid:" `B.isInfixOf` line = []   -- refs with a guid point to other assets
             | otherwise = filter (\r -> r /= 0 && Set.notMember r ids) (localRefs line)
 
 -- | Children listed by a Transform while their own m_Father names another
@@ -204,16 +212,15 @@ strayChildren f =
         fathers = Map.fromList [ (i, father) | (i, fs) <- cuts, father <- refsIn "m_Father" fs ]
 
 -- | The local references written in one of the fields.
-refsIn :: String -> [Field] -> [FileId]
+refsIn :: B.ByteString -> [Field] -> [FileId]
 refsIn key = concatMap localRefs . fromMaybe [] . lookup key
 
 -- | All N in "fileID: N" occurrences on a line.
-localRefs :: String -> [FileId]
-localRefs line =
-    [ read num
-    | rest <- tails line
-    , "fileID: " `isPrefixOf` rest
-    , num <- [number (drop (length "fileID: ") rest)]
-    , any isDigit num ] where
-        number ('-' : ds) = '-' : takeWhile isDigit ds
-        number ds = takeWhile isDigit ds
+localRefs :: Line -> [FileId]
+localRefs = go . next where
+    go s
+        | B.null s = []
+        | otherwise = maybe id ((:) . fst) (B.readInteger s) (go (next s))
+    -- What follows the next "fileID: ", or nothing.
+    next = B.drop (B.length tag) . snd . B.breakSubstring tag
+    tag = "fileID: "

@@ -22,6 +22,7 @@ library
   ghc-options: -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
   build-depends:
       base >=4.7 && <5
+    , bytestring >=0.11
     , containers >=0.6
   default-language: Haskell2010
 
@@ -34,6 +35,7 @@ executable unity-merge
   ghc-options: -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
   build-depends:
       base >=4.7 && <5
+    , bytestring >=0.11
     , containers >=0.6
     , unity-merge
   default-language: Haskell2010
@@ -49,6 +51,7 @@ test-suite unity-merge-test
   build-depends:
       QuickCheck
     , base >=4.7 && <5
+    , bytestring >=0.11
     , containers >=0.6
     , hspec
     , unity-merge

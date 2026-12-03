@@ -38,15 +38,14 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 - `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
   Line endings are handled here once: `\r` is stripped before parsing (`withoutCR`) and put back
   on every line if ours had it (`withCR`), so the merge code never sees `\r`.
-- Memory: about 140x the size of a scene (311 MB for 2.2 MB), all from holding three files as
-  `String`. GHC runtime flags (`-c`, `-A`, `-F`) and sharing identical lines across the three
-  files were measured and did not pay off; the real fix is `ByteString` lines, worth doing only
-  if scenes get far bigger.
+- Memory: lines are `ByteString` slices of the files as read, so a 2.2 MB scene merges in
+  about 0.04 s and 45 MB (it was 0.33 s and 311 MB with `String`).
 - `test/Spec.hs`: hspec + QuickCheck. `test/fixtures/`: base/ours/theirs sample scene.
 
 ## Conventions
 
-- Keep it simple: plain `String` and `base`/`containers` until a real need appears.
+- Keep it simple: `ByteString` lines (`Data.ByteString.Char8`, `OverloadedStrings`) and
+  `base`/`bytestring`/`containers`; no other dependency until a real need appears.
 - Merge output order: ours' order, then what only theirs has (objects in a file, fields in an object).
 - On conflict, keep "ours" for that field (or object, for delete vs change) and report it; never write conflict markers
   into the YAML (Unity can't load them).

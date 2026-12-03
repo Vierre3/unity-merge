@@ -5,9 +5,10 @@
 -- We must write the result into %A and exit 0 if clean, non-zero on conflict.
 module Main (main) where
 
+import qualified Data.ByteString.Char8 as B
 import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (..), exitSuccess)
-import System.IO (IOMode (..), hGetContents', hPutStr, hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
+import System.IO (hPutStrLn, hSetBinaryMode, stderr)
 import Unity.Merge
 import Unity.Report
 import Unity.Yaml
@@ -20,7 +21,8 @@ main = hSetBinaryMode stderr True >> getArgs >>= args where
 
 run :: FilePath -> FilePath -> FilePath -> String -> IO ()
 run basePath oursPath theirsPath displayName =
-    traverse readBytes [basePath, oursPath, theirsPath] >>= texts where
+    -- Files are bytes: read whole (we overwrite ours), whatever the locale.
+    traverse B.readFile [basePath, oursPath, theirsPath] >>= texts where
         -- Merged without "\r", written back with ours' line endings. The
         -- test is made right away so the raw text is not kept until then.
         texts ts@[_, ours, _] = windows `seq` parsed (endings windows) (traverse (parseUnity . lf) ts)
@@ -37,23 +39,14 @@ run basePath oursPath theirsPath displayName =
         -- them reads the whole merged result, so a failure while merging
         -- can never leave a half-written file behind.
         parsed out (Right [base, ours, theirs]) = length conflicts `seq`
-            writeBytes oursPath (out (renderUnity merged)) >> done conflicts where
+            B.writeFile oursPath (out (renderUnity merged)) >> done conflicts where
                 (merged, conflicts) = mergeUnity base ours theirs
                 done [] = exitSuccess
                 done cs = hPutStrLn stderr ("unity-merge: " ++ displayName
                     ++ ": " ++ show (length cs) ++ " conflict(s)")
-                    >> mapM_ (hPutStrLn stderr . ("  " ++)) (report merged theirs cs)
+                    >> mapM_ (B.hPutStrLn stderr . B.append (B.pack "  ")) (report merged theirs cs)
                     >> exitWith (ExitFailure 1)
         parsed _ (Right _) = error "unreachable"
 
 error2 :: String -> IO ()
 error2 err = hPutStrLn stderr err >> exitWith (ExitFailure 2)
-
--- | Files are read and written byte for byte, whatever the locale git runs
--- us with: every character we look at is ASCII, the rest must come out as
--- it came in. The read is strict because we overwrite oursPath afterwards.
-readBytes :: FilePath -> IO String
-readBytes path = withBinaryFile path ReadMode hGetContents'
-
-writeBytes :: FilePath -> String -> IO ()
-writeBytes path text = withBinaryFile path WriteMode (`hPutStr` text)
