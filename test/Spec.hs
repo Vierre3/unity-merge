@@ -19,6 +19,10 @@ load = either fail pure . parseUnity
 num :: Show a => a -> B.ByteString
 num = B.pack . show
 
+-- | The fields the conflicts are about (other conflicts are left out).
+fieldKeys :: [Conflict] -> [B.ByteString]
+fieldKeys cs = [ key | FieldConflict _ key _ _ _ <- cs ]
+
 -- | A line has no "\n" in it.
 noNL :: String -> String
 noNL = filter (/= '\n')
@@ -121,7 +125,7 @@ main = hspec $ do
 
     it "reports the property when both sides override it differently" $ do
       let (merged, conflicts) = mergeUnity (prefab [("x", "0")]) (prefab [("x", "1")]) (prefab [("x", "2")])
-      map (\c -> case c of { FieldConflict _ key _ _ _ -> key; _ -> "" }) conflicts
+      fieldKeys conflicts
         `shouldBe` ["override of x"]
       merged `shouldBe` prefab [("x", "1")]
 
@@ -213,7 +217,7 @@ main = hspec $ do
     it "does not mix two edits of a wrapped string" $ do
       let text a = UnityFile [] [object 1 "--- !u!1 &1"
             [ "Thing:", "  m_Text: 'first line", "    " <> a <> ": second'" ]]
-      map (\c -> case c of { FieldConflict _ key _ _ _ -> key; _ -> "" })
+      fieldKeys
         (snd (mergeUnity (text "x") (text "y") (text "z"))) `shouldBe` ["m_Text"]
 
   describe "markers and report" $ do

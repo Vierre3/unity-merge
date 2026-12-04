@@ -67,15 +67,15 @@ run basePath oursPath theirsPath displayName labels =
         parsed out (Right [base, ours, theirs]) = length conflicts `seq` done conflicts where
                 (merged, conflicts) = mergeUnity base ours theirs
                 done [] = write (map out (renderChunks merged)) >> exitSuccess
-                done cs = branches labels >>= \(us, them) ->
-                    let names = (B.pack us, B.pack them)
-                        (chunks, lines', settled) = withMarkers names ours theirs merged cs
-                        shown = [ nc | nc@(n, _) <- zip [1 ..] cs, Set.notMember n settled ]
-                    in write (map out chunks)
+                done cs = branches labels >>= conflicted cs
+                conflicted cs (us, them) = write (map out chunks)
                     >> hPutStr stderr (intro (length shown) us them)
                     >> mapM_ (B.hPutStrLn stderr . indent) (report names lines' base ours theirs merged shown)
                     >> hPutStr stderr (outro us them)
-                    >> exitWith (ExitFailure 1)
+                    >> exitWith (ExitFailure 1) where
+                        names = (B.pack us, B.pack them)
+                        (chunks, lines', settled) = withMarkers names ours theirs merged cs
+                        shown = [ nc | nc@(n, _) <- zip [1 ..] cs, Set.notMember n settled ]
                 indent l
                     | B.null l = l
                     | otherwise = B.append (B.pack "  ") l

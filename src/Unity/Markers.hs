@@ -15,7 +15,7 @@ module Unity.Markers (withMarkers) where
 import qualified Data.ByteString.Char8 as B
 import Data.List (elemIndex, isPrefixOf, mapAccumL, tails)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Set as Set
 import Unity.Merge
 import Unity.Yaml
@@ -68,19 +68,18 @@ objectPiece _ _ o Nothing = Plain (1 + B.count '\n' (objText o)) [B.snoc (objHea
 objectPiece labels theirObjects o (Just cs) = Marked ls (markers ls ++ others) where
     ls = foldl apply (allLines o) cs
     apply lines' (n, DeletedByThem _) = markerBlock labels n lines' []
-    apply lines' (n, FieldConflict _ _ _ ours' theirs') = case ours' of
-        Just ols | Just i <- findSub ols lines' ->
+    apply lines' (n, FieldConflict _ _ _ ours' theirs') = place ours' where
+        -- Around our version of the field, or where their version goes.
+        place (Just ols) | Just i <- findSub ols lines' =
             take i lines' ++ markerBlock labels n ols tls ++ drop (i + length ols) lines'
-        _ -> let p = insertAt tls lines' in take p lines' ++ markerBlock labels n [] tls ++ drop p lines'
-        where tls = fromMaybe [] theirs'
+        place _ = take p lines' ++ markerBlock labels n [] tls ++ drop p lines'
+        tls = fromMaybe [] theirs'
+        p = insertAt tls lines'
     apply lines' _ = lines'
     -- A field our branch removed goes after the line before it in their
     -- version of the object, or at the end.
-    insertAt tls lines' = fromMaybe (length lines') $ do
-        their <- allLines <$> Map.lookup (objId o) theirObjects
-        i <- findSub tls their
-        prev <- if i > 0 then Just (their !! (i - 1)) else Nothing
-        (+ 1) <$> elemIndex prev lines'
+    insertAt tls lines' = fromMaybe (length lines')
+        (Map.lookup (objId o) theirObjects >>= lineBefore tls . allLines >>= fmap (+ 1) . (`elemIndex` lines'))
     -- Conflicts without markers: the line of the field, or the object.
     others = [ (n, fromMaybe 0 (findField key ls)) | (n, DanglingRef _ key _) <- cs ]
         ++ [ (n, 0) | (n, StrayChild _ _) <- cs ]
@@ -157,6 +156,10 @@ refsOf ls = [ r | l <- ls, not ("guid:" `B.isInfixOf` l), r <- localRefs l ]
 
 allLines :: UnityObject -> [Line]
 allLines o = objHeader o : objBody o
+
+-- | The line just before a list of lines inside another.
+lineBefore :: [Line] -> [Line] -> Maybe Line
+lineBefore xs ys = findSub xs ys >>= listToMaybe . reverse . (`take` ys)
 
 -- | Where a list of lines appears inside another.
 findSub :: [Line] -> [Line] -> Maybe Int
