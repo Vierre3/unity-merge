@@ -264,7 +264,7 @@ main = hspec $ do
       let (b, o, t) = (player "Player" "0", player "A" "0", player "B" "0")
           (merged, conflicts) = mergeUnity b o t
           (_, lineOf, _) = withMarkers ("feature", "origin/main") o t merged conflicts
-      report ("feature", "origin/main") lineOf b o t merged (zip [1 ..] conflicts) `shouldBe`
+      report (const id) ("feature", "origin/main") lineOf b o t merged (zip [1 ..] conflicts) `shouldBe`
         [ "1. A (GameObject &100), line 4"
         , "   m_Name changed on both branches" ]
 
@@ -273,17 +273,16 @@ main = hspec $ do
           (_, lineOf, settled) = withMarkers ("feature", "main") dout dt merged conflicts
           shown = [ nc | nc@(n, _) <- zip [1 ..] conflicts, n `notElem` settled ]
       conflicts `shouldBe` [DeletedByUs 1, DanglingRef 3 "m_GameObject" 2]
-      report ("feature", "main") lineOf db dout dt merged shown `shouldBe`
+      report (const id) ("feature", "main") lineOf db dout dt merged shown `shouldBe`
         [ "1. PrefabInstance &1, line 1"
         , "   deleted on feature, changed on main" ]
 
     it "names what a broken reference points to and the conflict it comes from" $ do
       let (merged, conflicts) = mergeUnity db dout dt
           numbered = zip [1 ..] conflicts
-      report ("feature", "main") Map.empty db dout dt merged numbered `shouldBe`
+      report (const id) ("feature", "main") Map.empty db dout dt merged numbered `shouldBe`
         [ "1. PrefabInstance &1"
         , "   deleted on feature, changed on main"
-        , ""
         , "2. DockButton (MonoBehaviour &3)"
         , "   m_GameObject points to missing &2, deleted on feature (see 1)" ]
 

@@ -12,29 +12,34 @@ import qualified Data.Set as Set
 import Unity.Merge
 import Unity.Yaml
 
--- | The report of a merge: the names of our branch and theirs, the line of
--- each conflict in the written file, base, ours, theirs and the result, and
--- the numbered conflicts. Entries are separated by an empty line.
-report :: (Line, Line) -> Map.Map Int Int -> UnityFile -> UnityFile -> UnityFile -> UnityFile
-    -> [(Int, Conflict)] -> [Line]
-report (us, them) lineOf base ours theirs merged numbered =
-    drop 1 (concat [ "" : describe n c | (n, c) <- numbered ]) where
-    describe n (DeletedByUs fid) = heading n fid ("deleted on " <> us <> ", changed on " <> them)
-    describe n (DeletedByThem fid) = heading n fid ("deleted on " <> them <> ", changed on " <> us)
-    describe n (FieldConflict fid path _ _ _) = heading n fid (path <> " changed on both branches")
+-- | The report of a merge: how to style text (an ANSI code, or nothing:
+-- "1" bold, "31" red for the branch that deleted, "32" green for the one that
+-- changed, "33" yellow for what both changed), the names of our
+-- branch and theirs, the line of each conflict in the written file, base,
+-- ours, theirs and the result, and the numbered conflicts.
+report :: (Line -> Line -> Line) -> (Line, Line) -> Map.Map Int Int -> UnityFile -> UnityFile -> UnityFile
+    -> UnityFile -> [(Int, Conflict)] -> [Line]
+report paint (us, them) lineOf base ours theirs merged numbered =
+    concat [ describe n c | (n, c) <- numbered ] where
+    describe n (DeletedByUs fid) = heading n fid (deleted us <> ", " <> changed them)
+    describe n (DeletedByThem fid) = heading n fid (deleted them <> ", " <> changed us)
+    describe n (FieldConflict fid path _ _ _) = heading n fid (paint "33" path <> " changed on both branches")
     describe n (DanglingRef fid key ref) = heading n fid (key <> " points to missing &" <> num ref <> lost ref)
     describe n (StrayChild fid child) =
         heading n fid ("lists " <> label child <> ", whose m_Father is another object (moved on both branches)")
 
     -- "2. Docking Button (PrefabInstance &2024051349), line 812"
     heading n fid what =
-        [ num n <> ". " <> label fid <> maybe "" ((", line " <>) . num) (Map.lookup n lineOf)
+        [ paint "1" (num n <> ". " <> label fid) <> maybe "" ((", line " <>) . num) (Map.lookup n lineOf)
         , "   " <> what ]
+
+    deleted branch = "deleted on " <> paint "31" branch
+    changed branch = "changed on " <> paint "32" branch
 
     -- Who removed a referenced object, and the deletion conflict it comes from.
     lost ref
-        | Map.member ref inBase && Map.notMember ref inOurs = ", deleted on " <> us <> seeAlso ref
-        | Map.member ref inBase && Map.notMember ref inTheirs = ", deleted on " <> them <> seeAlso ref
+        | Map.member ref inBase && Map.notMember ref inOurs = ", " <> deleted us <> seeAlso ref
+        | Map.member ref inBase && Map.notMember ref inTheirs = ", " <> deleted them <> seeAlso ref
         | otherwise = ""
     seeAlso ref = maybe "" (\n -> " (see " <> num n <> ")")
         (Map.lookup ref deletions <|> (find ref >>= listToMaybe . refsIn "m_PrefabInstance" . fields

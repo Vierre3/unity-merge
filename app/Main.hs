@@ -10,9 +10,9 @@ import qualified Data.Set as Set
 import Data.Version (showVersion)
 import Install
 import Paths_unity_merge (version)
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitWith, ExitCode (..), exitSuccess)
-import System.IO (IOMode (..), hPutStr, hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
+import System.IO (IOMode (..), hIsTerminalDevice, hPutStr, hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
 import System.Process (readProcessWithExitCode)
 import Unity.Markers
 import Unity.Merge
@@ -67,32 +67,21 @@ run basePath oursPath theirsPath displayName labels =
         parsed out (Right [base, ours, theirs]) = length conflicts `seq` done conflicts where
                 (merged, conflicts) = mergeUnity base ours theirs
                 done [] = write (map out (renderChunks merged)) >> exitSuccess
-                done cs = branches labels >>= conflicted cs
-                conflicted cs (us, them) = write (map out chunks)
-                    >> hPutStr stderr (intro (length shown) us them)
-                    >> mapM_ (B.hPutStrLn stderr . indent) (report names lines' base ours theirs merged shown)
-                    >> hPutStr stderr (outro us them)
+                done cs = colors >>= \c -> branches labels >>= conflicted cs (paint c)
+                conflicted cs color (us, them) = write (map out chunks)
+                    >> hPutStr stderr intro
+                    >> mapM_ (B.hPutStrLn stderr . indent)
+                        (report (\code -> B.pack . color (B.unpack code) . B.unpack) (B.pack us, B.pack them)
+                            lines' base ours theirs merged shown)
+                    >> hPutStr stderr "\n"
                     >> exitWith (ExitFailure 1) where
-                        names = (B.pack us, B.pack them)
-                        (chunks, lines', settled) = withMarkers names ours theirs merged cs
-                        shown = [ nc | nc@(n, _) <- zip [1 ..] cs, Set.notMember n settled ]
-                indent l
-                    | B.null l = l
-                    | otherwise = B.append (B.pack "  ") l
-                intro n us them = unlines
-                    [ "Auto-merging " ++ displayName
-                    , "unity-merge: " ++ show n ++ " conflict" ++ ['s' | n > 1] ++ " between " ++ us
-                        ++ " and " ++ them
-                    , "" ]
-                outro us them = unlines (
-                    [ "" ] ++ aligned
-                        [ ("To take " ++ them ++ "'s whole file:", "git checkout --theirs -- " ++ file)
-                        , ("To keep " ++ us ++ "'s whole file:", "git checkout --ours -- " ++ file)
-                        , ("When the file is right:", "git add " ++ file) ]
-                    ++ [ "" ])
-                aligned rows = [ "  " ++ l ++ replicate (width - length l + 2) ' ' ++ c | (l, c) <- rows ]
-                    where width = maximum (map (length . fst) rows)
-                file = quoted displayName
+                        -- The count in bold; the report colors the branches and items.
+                        bold = color "1"
+                        (chunks, lines', settled) = withMarkers (B.pack us, B.pack them) ours theirs merged cs
+                        shown = [ nc | nc@(i, _) <- zip [1 ..] cs, Set.notMember i settled ]
+                        n = length shown
+                        intro = displayName ++ ": " ++ bold (show n ++ " conflict" ++ ['s' | n > 1] ++ "\n")
+                indent = B.append (B.pack "  ")
         parsed _ (Right _) = error "unreachable"
         -- Our side is labelled HEAD: name the branch it is on, if any.
         branches Nothing = pure ("your branch", "their branch")
@@ -110,11 +99,13 @@ run basePath oursPath theirsPath displayName labels =
         clean ExitSuccess = ExitSuccess
         clean _ = ExitFailure 1
 
--- | A path as it can be pasted in a shell.
-quoted :: String -> String
-quoted path
-    | any (`elem` (" '\"$&|;()<>*?[]{}!#~`\\" :: String)) path = "'" ++ concatMap quote path ++ "'"
-    | otherwise = path
-    where
-        quote '\'' = "'\\''"
-        quote c = [c]
+-- | Colors for the report: only on a terminal that supports them (TERM set,
+-- not "dumb"), unless NO_COLOR is set.
+colors :: IO Bool
+colors = (\tty term noColor -> tty && maybe False (/= "dumb") term && noColor == Nothing)
+    <$> hIsTerminalDevice stderr <*> lookupEnv "TERM" <*> lookupEnv "NO_COLOR"
+
+-- | Text in an ANSI style ("1" bold, "32" green...), or as it is.
+paint :: Bool -> String -> String -> String
+paint True code text = "\ESC[" ++ code ++ "m" ++ text ++ "\ESC[0m"
+paint False _ text = text

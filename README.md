@@ -57,8 +57,7 @@ like git does, `<<<<<<< your-branch (conflict N)` / `=======` / `>>>>>>> their-b
 lines you want and delete the marker lines (Unity can't open the file until none is left). An
 object one branch deleted comes back between markers with everything that goes with it, so
 keeping or deleting the block gives a whole scene either way. The report on stderr lists each
-conflict by number with the object's name, its line, and the value before and on each branch, and
-ends with ready-to-paste commands to take either branch's whole file.
+conflict by number with the object's name, its line, and what happened on each branch.
 A file that is not Unity YAML (a binary, a Git LFS pointer, another program's `.asset`) is merged
 by git's normal line merge, exactly as without the tool.
 
