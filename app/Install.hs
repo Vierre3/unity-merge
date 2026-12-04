@@ -31,7 +31,8 @@ install scope = attributesFile scope >>= \file -> getExecutablePath >>= \exe ->
     >> putStr (unlines (done scope file exe)) where
         -- The full path, so it works whatever the PATH of the program that
         -- runs git; forward slashes and quotes, for git's shell on Windows.
-        command exe = "\"" ++ map slash exe ++ "\" %O %A %B %P"
+        -- %X and %Y: the branch names, for the conflict report.
+        command exe = "\"" ++ map slash exe ++ "\" %O %A %B %P %S %X %Y"
         slash '\\' = '/'
         slash c = c
         done Repo file exe =

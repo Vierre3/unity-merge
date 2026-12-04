@@ -83,7 +83,7 @@ main = hspec $ do
     it "reports the field when both sides change it, and keeps ours" $ do
       let (merged, conflicts) = mergeUnity (player "Player" "0") (player "A" "0") (player "B" "3")
       conflicts `shouldBe`
-        [FieldConflict 100 "m_Name" (Just ["  m_Name: A"]) (Just ["  m_Name: B"])]
+        [FieldConflict 100 "m_Name" (Just ["  m_Name: Player"]) (Just ["  m_Name: A"]) (Just ["  m_Name: B"])]
       merged `shouldBe` player "A" "3"
 
     it "keeps a field added by theirs and drops one they removed" $ do
@@ -107,6 +107,7 @@ main = hspec $ do
             ("MeshRenderer:" : "  m_Materials:" : map ("  - {fileID: 2, guid: " <>) xs)]
       snd (mergeUnity (mats ["a}"]) (mats ["b}"]) (mats ["c}"])) `shouldBe`
         [FieldConflict 1 "m_Materials"
+          (Just ["  m_Materials:", "  - {fileID: 2, guid: a}"])
           (Just ["  m_Materials:", "  - {fileID: 2, guid: b}"])
           (Just ["  m_Materials:", "  - {fileID: 2, guid: c}"])]
 
@@ -118,7 +119,7 @@ main = hspec $ do
 
     it "reports the property when both sides override it differently" $ do
       let (merged, conflicts) = mergeUnity (prefab [("x", "0")]) (prefab [("x", "1")]) (prefab [("x", "2")])
-      map (\c -> case c of { FieldConflict _ key _ _ -> key; _ -> "" }) conflicts
+      map (\c -> case c of { FieldConflict _ key _ _ _ -> key; _ -> "" }) conflicts
         `shouldBe` ["override of x"]
       merged `shouldBe` prefab [("x", "1")]
 
@@ -177,7 +178,8 @@ main = hspec $ do
                 else "  m_Children:" : [ "  - {fileID: " <> num k <> "}" | k <- kids ])
           scene a b c father = UnityFile [] [tr 10 0 a, tr 20 0 b, tr 21 0 c, tr 30 father []]
       snd (mergeUnity (scene [30] [] [] 10) (scene [] [30] [] 20) (scene [] [] [30] 21)) `shouldBe`
-        [ FieldConflict 30 "m_Father" (Just ["  m_Father: {fileID: 20}"]) (Just ["  m_Father: {fileID: 21}"])
+        [ FieldConflict 30 "m_Father" (Just ["  m_Father: {fileID: 10}"])
+            (Just ["  m_Father: {fileID: 20}"]) (Just ["  m_Father: {fileID: 21}"])
         , StrayChild 21 30 ]
 
     it "merges a side saved with Windows line endings with one saved without" $ do
@@ -195,26 +197,41 @@ main = hspec $ do
             [ "Thing:", "  m_Block:", "    m_Inner:", "      x: " <> x, "      y: " <> y, "    z: 1" ]]
       mergeUnity (nested "0" "0") (nested "1" "0") (nested "0" "2") `shouldBe` (nested "1" "2", [])
       snd (mergeUnity (nested "0" "0") (nested "1" "0") (nested "2" "0")) `shouldBe`
-        [FieldConflict 1 "m_Block.m_Inner.x" (Just ["      x: 1"]) (Just ["      x: 2"])]
+        [FieldConflict 1 "m_Block.m_Inner.x" (Just ["      x: 0"]) (Just ["      x: 1"]) (Just ["      x: 2"])]
 
     it "does not mix two edits of a wrapped string" $ do
       let text a = UnityFile [] [object 1 "--- !u!1 &1"
             [ "Thing:", "  m_Text: 'first line", "    " <> a <> ": second'" ]]
-      map (\c -> case c of { FieldConflict _ key _ _ -> key; _ -> "" })
+      map (\c -> case c of { FieldConflict _ key _ _ _ -> key; _ -> "" })
         (snd (mergeUnity (text "x") (text "y") (text "z"))) `shouldBe` ["m_Text"]
 
   describe "report" $ do
-    it "names the object and shows what each side wanted" $ do
-      let (merged, conflicts) = mergeUnity (player "Player" "0") (player "A" "0") (player "B" "0")
-      report merged (player "B" "0") conflicts `shouldBe`
-        [ "GameObject &100 (A): m_Name changed on both sides (kept ours)"
-        , "  ours:", "    m_Name: A", "  theirs:", "    m_Name: B" ]
+    it "names the object, gives its line and each branch's value" $ do
+      let (b, o, t) = (player "Player" "0", player "A" "0", player "B" "0")
+          (merged, conflicts) = mergeUnity b o t
+      report ("feature", "origin/main") b o t merged conflicts `shouldBe`
+        [ "1. A (GameObject &100), line 4"
+        , "   m_Name: changed on both branches, kept feature's version"
+        , "     before:       m_Name: Player"
+        , "     feature:      m_Name: A"
+        , "     origin/main:  m_Name: B" ]
 
-    it "names a component after its GameObject" $ do
-      b <- load baseText
-      let ours = b { fileObjects = filter ((/= 100) . objId) (fileObjects b) }
-      report ours b [DanglingRef 200 "m_GameObject" 100] `shouldBe`
-        ["Transform &200 (Player): m_GameObject references missing object &100"]
+    it "ties a broken reference to the deletion that caused it" $ do
+      -- Ours deletes a prefab instance (1) and its GameObject (2); theirs
+      -- changes the instance and adds a script (3) on that GameObject.
+      let obj fid cls ls = object fid ("--- !u!" <> cls <> " &" <> num fid) ls
+          instance' v = obj 1 "1001" ["PrefabInstance:", "  m_Modification:", "    x: " <> v]
+          go = obj 2 "1" ["GameObject:", "  m_PrefabInstance: {fileID: 1}"]
+          script = obj 3 "114" ["MonoBehaviour:", "  m_GameObject: {fileID: 2}"
+                               , "  m_EditorClassIdentifier: Game::DockButton"]
+          (b, o, t) = (UnityFile [] [instance' "0", go], UnityFile [] [], UnityFile [] [instance' "1", go, script])
+          (merged, conflicts) = mergeUnity b o t
+      report ("feature", "main") b o t merged conflicts `shouldBe`
+        [ "1. PrefabInstance &1"
+        , "   deleted on feature, changed on main: kept deleted"
+        , "   (to keep it, bring it back in Unity, or take main's whole file, see below)"
+        , "2. DockButton (MonoBehaviour &3), line 3"
+        , "   m_GameObject points to &2, which is not in the file: feature deleted it (see 1)" ]
 
 -- | A one-object scene: a GameObject with a name and an x position.
 player :: B.ByteString -> B.ByteString -> UnityFile

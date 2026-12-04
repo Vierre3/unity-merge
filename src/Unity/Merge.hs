@@ -25,8 +25,8 @@ import Unity.Yaml
 data Conflict
     = DeletedByUs FileId     -- ^ we deleted it, they changed it (stays deleted)
     | DeletedByThem FileId   -- ^ we changed it, they deleted it (ours kept)
-    | FieldConflict FileId B.ByteString (Maybe [Line]) (Maybe [Line])
-                             -- ^ field changed on both sides: ours, theirs (ours kept)
+    | FieldConflict FileId B.ByteString (Maybe [Line]) (Maybe [Line]) (Maybe [Line])
+                             -- ^ field changed on both sides: base, ours, theirs (ours kept)
     | DanglingRef FileId B.ByteString FileId
                              -- ^ a field references a missing object
     | StrayChild FileId FileId
@@ -86,7 +86,7 @@ mergeUnity base ours theirs' = (merged, conflicts ++ broken) where
 subject :: Conflict -> FileId
 subject (DeletedByUs fid) = fid
 subject (DeletedByThem fid) = fid
-subject (FieldConflict fid _ _ _) = fid
+subject (FieldConflict fid _ _ _ _) = fid
 subject (DanglingRef fid _ _) = fid
 subject (StrayChild fid _) = fid
 
@@ -150,7 +150,7 @@ mergeField fid n parent key b o t = settle (inside o t) b o t where
         | Just header <- block o', Just _ <- block t' =
             first (\fs -> Just (key, header : concatMap snd fs))
                 $ mergeKeyed fst (mergeField fid (n + 2) (path <> ".")) (sub b) (sub o) (sub t)
-    inside _ _ = (o, [FieldConflict fid path (snd <$> o) (snd <$> t)])
+    inside _ _ = (o, [FieldConflict fid path (snd <$> b) (snd <$> o) (snd <$> t)])
 
     pad = B.replicate n ' '
     -- A bare "key:" line followed by deeper fields (not a wrapped string).
@@ -163,7 +163,7 @@ mergeField fid n parent key b o t = settle (inside o t) b o t where
         | all dash (take 1 ls) = Just (cut dash ls)
     items _ = Nothing
     dash = ((pad <> "- ") `B.isPrefixOf`)
-    item k b' o' t' = settle (o', [FieldConflict fid (entry k) o' t']) b' o' t'
+    item k b' o' t' = settle (o', [FieldConflict fid (entry k) b' o' t']) b' o' t'
     entry k = maybe path ("override of " <>) (B.stripPrefix (pad <> "  propertyPath: ") (last k))
     list [] = [pad <> key <> ": []"]
     list is = (pad <> key <> ":") : is

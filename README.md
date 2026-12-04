@@ -52,8 +52,9 @@ unity-merge install --local
 ```
 
 Git now calls `unity-merge` automatically during `merge`, `pull` and `rebase`.
-Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr with the object's type,
-fileID and name, the field, and what each side has there that the other lacks; "ours" is kept.
+Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr by branch name, with the
+object's name and line in the file, the value before and on each branch, and what was kept (your
+branch's version); the report ends with ready-to-paste commands to take either branch's whole file.
 A file that is not Unity YAML (a binary, a Git LFS pointer, another program's `.asset`) is merged
 by git's normal line merge, exactly as without the tool.
 

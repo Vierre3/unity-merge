@@ -1,7 +1,8 @@
 # unity-merge
 
 A 3-way git merge driver for Unity YAML files (`.unity`, `.prefab`, `.asset`), in Haskell.
-Git calls it as `unity-merge %O %A %B %P` (base, ours, theirs, path); it writes the
+Git calls it as `unity-merge %O %A %B %P %S %X %Y` (base, ours, theirs, path, then the labels
+git gives each side: `%X` is `HEAD`, named from the current branch, `%Y` the merged branch); it writes the
 result into `%A` and exits 0 (clean) or 1 (conflicts, listed on stderr; 2 = usage error).
 `unity-merge install [--local | --global]` / `uninstall [...]` set git up to use it, or stop
 (`--local`: this clone only, patterns in `.git/info/attributes`, nothing to commit).
@@ -40,8 +41,11 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   lines with `guid:` are external refs and ignored; `fileID: 0` is null).
   `strayChildren` (m_Children entries whose m_Father disagrees). Both checks only report what the
   merge introduced: anything already present in ours or theirs is left out.
-- `src/Unity/Report.hs`: `report` turns conflicts into text (object type, fileID, name, field,
-  and the lines each side has that the other lacks).
+- `src/Unity/Report.hs`: `report (us, them) base ours theirs merged` turns conflicts into numbered entries
+  using the branch names:
+  the object's name (or script class), its line in the merged file, the value before / on your
+  branch / on their branch (lines shared by all are hidden), and what was kept; a broken
+  reference names the branch that deleted its target and the deletion conflict it comes from.
 - `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
 - `app/Install.hs`: `install` / `uninstall`: the driver in git config (local or global, with the
   binary's full path) and the patterns in `.gitattributes` or the user's attributes file.
