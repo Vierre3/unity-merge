@@ -52,9 +52,13 @@ unity-merge install --local
 ```
 
 Git now calls `unity-merge` automatically during `merge`, `pull` and `rebase`.
-Exit 0 = clean merge, exit 1 = conflicts. Each one is listed on stderr by branch name, with the
-object's name and line in the file, the value before and on each branch, and what was kept (your
-branch's version); the report ends with ready-to-paste commands to take either branch's whole file.
+Exit 0 = clean merge, exit 1 = conflicts. Each conflict with two versions is marked in the file
+like git does, `<<<<<<< your-branch (conflict N)` / `=======` / `>>>>>>> their-branch`: keep the
+lines you want and delete the marker lines (Unity can't open the file until none is left). An
+object one branch deleted comes back between markers with everything that goes with it, so
+keeping or deleting the block gives a whole scene either way. The report on stderr lists each
+conflict by number with the object's name, its line, and the value before and on each branch, and
+ends with ready-to-paste commands to take either branch's whole file.
 A file that is not Unity YAML (a binary, a Git LFS pointer, another program's `.asset`) is merged
 by git's normal line merge, exactly as without the tool.
 
@@ -105,8 +109,9 @@ committed, `git checkout <merge-commit>^1 -- F` brings back your pre-merge versi
 | both changed a prefab instance's overrides (`m_Modification`) | merged property by property; same property changed differently = conflict |
 | both changed a block of fields (a `key:` line with fields indented under it) | merged field by field, at any depth |
 | one side saved with Windows line endings, the other without | merged line by line; the result keeps ours' line endings |
-| both changed the same field       | conflict (field, ours kept)|
-| changed on one side, deleted on the other | conflict            |
+| both changed the same field       | conflict, both versions between markers |
+| changed on one side, deleted on the other | conflict, the object between markers |
+| deleted on one side, only lines removed on the other (Unity strips a component whose script is gone) | deleted |
 | added on one side                 | kept                       |
 | both added an object with the same `fileID` but a different class | both kept; theirs gets the next free `fileID` and its references follow |
 | deleted on one side, untouched    | deleted                    |

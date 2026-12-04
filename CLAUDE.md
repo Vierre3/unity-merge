@@ -41,11 +41,16 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   lines with `guid:` are external refs and ignored; `fileID: 0` is null).
   `strayChildren` (m_Children entries whose m_Father disagrees). Both checks only report what the
   merge introduced: anything already present in ours or theirs is left out.
-- `src/Unity/Report.hs`: `report (us, them) base ours theirs merged` turns conflicts into numbered entries
-  using the branch names:
-  the object's name (or script class), its line in the merged file, the value before / on your
-  branch / on their branch (lines shared by all are hidden), and what was kept; a broken
-  reference names the branch that deleted its target and the deletion conflict it comes from.
+- `src/Unity/Markers.hs`: `withMarkers` writes the result with git-style markers around each
+  conflict that has two versions (`<<<<<<< us (conflict N)` / `=======` / `>>>>>>> them`): a field
+  in place, an object deleted on one side as a block holding everything that goes with it (its
+  deleted parts and what the other side added onto it), and the objects their side of a field
+  needs in a block of the same number, so keeping either side of every block gives a whole scene.
+  Returns each conflict's line and the conflicts a block settles. Clean objects are not split.
+- `src/Unity/Report.hs`: `report (us, them) lines base ours theirs merged` turns conflicts into
+  numbered entries using the branch names: the object's name (or script class), its line in the
+  written file, the value before / on each branch (lines shared by all are hidden), and what to
+  do; a broken reference names the branch that deleted its target and the conflict it comes from.
 - `app/Main.hs`: CLI / git driver. Reads strictly (it overwrites `%A`) and byte for byte.
 - `app/Install.hs`: `install` / `uninstall`: the driver in git config (local or global, with the
   binary's full path) and the patterns in `.gitattributes` or the user's attributes file.
@@ -65,8 +70,9 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 - Keep it simple: `ByteString` lines (`Data.ByteString.Char8`, `OverloadedStrings`) and
   `base`/`bytestring`/`containers`; no other dependency until a real need appears.
 - Merge output order: ours' order, then what only theirs has (objects in a file, fields in an object).
-- On conflict, keep "ours" for that field (or object, for delete vs change) and report it; never write conflict markers
-  into the YAML (Unity can't load them).
+- On conflict, write both versions between git-style markers (`Unity.Markers`) and report it;
+  `mergeUnity` itself keeps "ours" there, so its result stays valid YAML for the checks and tests.
+  Broken references and stray children have no two versions: report only.
 - Safety first: `mergeUnity x x x == (x, [])` and "only one side changed gives that side" must hold
   for any input, including broken ones (repeated fileIDs or field names); the randomized tests in
   `test/Spec.hs` check this. `mergeKeyed` ranks repeated keys so nothing is ever dropped.

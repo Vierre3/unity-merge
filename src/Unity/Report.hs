@@ -1,47 +1,48 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Conflicts as text a person can act on: one numbered entry each, with
--- the object's name, its line in the merged file, what it was before and
--- on each branch, and what was kept.
+-- the object's name, its line in the file, what it was before and on each
+-- branch, and what to do.
 module Unity.Report (report) where
 
 import Control.Applicative ((<|>))
 import qualified Data.ByteString.Char8 as B
-import Data.List (findIndex)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Unity.Merge
 import Unity.Yaml
 
--- | The report of a merge: the names of our branch and theirs, then base,
--- ours, theirs and the merged file.
-report :: (Line, Line) -> UnityFile -> UnityFile -> UnityFile -> UnityFile -> [Conflict] -> [Line]
-report (us, them) base ours theirs merged conflicts = concat (zipWith describe [1 :: Int ..] conflicts) where
+-- | The report of a merge: the names of our branch and theirs, the line of
+-- each conflict in the written file, base, ours, theirs and the result, and
+-- the numbered conflicts to describe.
+report :: (Line, Line) -> Map.Map Int Int -> UnityFile -> UnityFile -> UnityFile -> UnityFile
+    -> [(Int, Conflict)] -> [Line]
+report (us, them) lineOf base ours theirs merged numbered = concatMap (uncurry describe) numbered where
     index f = Map.fromList [ (objId o, o) | o <- fileObjects f ]
     (inBase, inOurs, inTheirs, inMerged) = (index base, index ours, index theirs, index merged)
     -- Any version of an object, to name it.
     find fid = Map.lookup fid inMerged <|> Map.lookup fid inTheirs
         <|> Map.lookup fid inOurs <|> Map.lookup fid inBase
     -- The number of each deletion conflict, to point back to it.
-    deletions = Map.fromList [ (fid, n) | (n, DeletedByUs fid) <- zip [1 :: Int ..] conflicts ]
+    deletions = Map.fromList [ (fid, n) | (n, DeletedByUs fid) <- numbered ]
 
-    describe n (DeletedByUs fid) = heading n fid Nothing
-        [ "deleted on " <> us <> ", changed on " <> them <> ": kept deleted"
-        , "(to keep it, bring it back in Unity, or take " <> them <> "'s whole file, see below)" ]
-    describe n (DeletedByThem fid) = heading n fid (lineOf fid)
-        [ "deleted on " <> them <> ", changed on " <> us <> ": kept " <> us <> "'s version" ]
-    describe n (StrayChild fid child) = heading n fid (lineOf fid)
+    describe n (DeletedByUs fid) = heading n fid
+        [ "deleted on " <> us <> ", changed on " <> them <> ": " <> them <> "'s version is between the"
+        , "markers. Keep it to bring it back, or delete the whole block to keep it deleted." ]
+    describe n (DeletedByThem fid) = heading n fid
+        [ "deleted on " <> them <> ", changed on " <> us <> ": " <> us <> "'s version is between the"
+        , "markers. Keep it, or delete the whole block to delete it." ]
+    describe n (StrayChild fid child) = heading n fid
         [ "lists " <> label child <> " as a child, but its m_Father is another"
         , "object: " <> us <> " and " <> them <> " both moved it. Set its parent again in Unity." ]
-    describe n (DanglingRef fid key ref) = heading n fid (fieldLine fid key)
+    describe n (DanglingRef fid key ref) = heading n fid
         [ key <> " points to &" <> num ref <> ", which is not in the file: " <> lost ref ]
-    describe n (FieldConflict fid path b o t) = heading n fid (fieldLine fid path)
-        ( (path <> ": changed on both branches, kept " <> us <> "'s version")
+    describe n (FieldConflict fid path b o t) = heading n fid
+        ( (path <> ": changed on both branches, both versions are between the markers")
         : versions path [("before", b), (us, o), (them, t)] )
 
     -- "2. Docking Button (PrefabInstance &2024051349), line 812"
-    heading :: Int -> FileId -> Maybe Int -> [Line] -> [Line]
-    heading n fid at body = (num n <> ". " <> label fid <> maybe "" ((", line " <>) . num) at)
+    heading n fid body = (num n <> ". " <> label fid <> maybe "" ((", line " <>) . num) (Map.lookup n lineOf))
         : map ("   " <>) body
 
     -- Who removed a referenced object, and the deletion it comes from.
@@ -85,17 +86,6 @@ report (us, them) base ours theirs merged conflicts = concat (zipWith describe [
     text s
         | B.null s = Nothing
         | otherwise = Just s
-
-    -- Line numbers in the merged file: an object's header, or one of its fields.
-    starts = Map.fromList (zip (map objId objs)
-        (scanl (+) (length (fileHeader merged) + 1) (map ((+ 1) . length . objBody) objs)))
-        where objs = fileObjects merged
-    lineOf fid = Map.lookup fid starts
-    fieldLine fid path = ((+) <$> lineOf fid <*> (Map.lookup fid inMerged >>= at))
-        <|> lineOf fid where
-            at o = (+ 1) <$> findIndex (matches . trim) (objBody o)
-            matches l = maybe (B.isPrefixOf (B.takeWhileEnd (/= '.') path <> ":") l)
-                (\p -> l == "propertyPath: " <> p) (B.stripPrefix "override of " path)
 
     trim = B.dropWhile (== ' ')
     num :: Show a => a -> B.ByteString

@@ -12,6 +12,7 @@ build-type:     Simple
 
 library
   exposed-modules:
+      Unity.Markers
       Unity.Merge
       Unity.Report
       Unity.Yaml

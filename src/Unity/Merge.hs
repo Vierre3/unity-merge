@@ -7,16 +7,18 @@ module Unity.Merge
     ( Conflict (..)
     , threeWay
     , mergeUnity
+    , subject
     , mergeSet
     , refsIn
     , fieldRefs
+    , localRefs
     ) where
 
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Char8 as B
 import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (mapAccumL)
+import Data.List (isSubsequenceOf, mapAccumL)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
@@ -127,14 +129,19 @@ swap from to = go where
         where rest = B.drop (B.length from) found
     digitFirst = maybe False (isDigit . fst) . B.uncons
 
--- | One object; when both sides changed it, its fields are merged.
+-- | One object; when both sides changed it, its fields are merged. When
+-- one side deleted it and the other only removed lines from it (Unity does
+-- that to a component whose script is gone), it is deleted.
 mergeObject :: FileId -> Maybe UnityObject -> Maybe UnityObject -> Maybe UnityObject
     -> Merged UnityObject
 mergeObject fid b o t = settle (both o t) b o t where
     both (Just o') (Just t') = first (Just . fromFields fid)
         $ mergeKeyed fst (mergeField fid 2 "") (maybe [] fields b) (fields o') (fields t')
+    both Nothing (Just t') | onlyRemoved t' = (Nothing, [])
     both Nothing _ = (o, [DeletedByUs fid])
+    both (Just o') Nothing | onlyRemoved o' = (Nothing, [])
     both _ _ = (o, [DeletedByThem fid])
+    onlyRemoved x = maybe False (\b' -> objBody x `isSubsequenceOf` objBody b') b
 
 -- | One field, indented by n spaces; parent is its path ("" at the top).
 -- When both sides changed it, a keyed list merges item by item and a block

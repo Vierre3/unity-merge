@@ -6,6 +6,7 @@
 module Main (main) where
 
 import qualified Data.ByteString.Char8 as B
+import qualified Data.Set as Set
 import Data.Version (showVersion)
 import Install
 import Paths_unity_merge (version)
@@ -13,6 +14,7 @@ import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (..), exitSuccess)
 import System.IO (IOMode (..), hPutStr, hPutStrLn, hSetBinaryMode, stderr, withBinaryFile)
 import System.Process (readProcessWithExitCode)
+import Unity.Markers
 import Unity.Merge
 import Unity.Report
 import Unity.Yaml
@@ -62,25 +64,29 @@ run basePath oursPath theirsPath displayName labels =
         -- The conflicts are counted before the file is opened: finding
         -- them reads the whole merged result, so a failure while merging
         -- can never leave a half-written file behind.
-        parsed out (Right [base, ours, theirs]) = length conflicts `seq`
-            write (map out (renderChunks merged)) >> done conflicts where
+        parsed out (Right [base, ours, theirs]) = length conflicts `seq` done conflicts where
                 (merged, conflicts) = mergeUnity base ours theirs
-                done [] = exitSuccess
+                done [] = write (map out (renderChunks merged)) >> exitSuccess
                 done cs = branches labels >>= \(us, them) ->
-                    hPutStr stderr (intro (length cs) us them)
+                    let names = (B.pack us, B.pack them)
+                        (chunks, lines', settled) = withMarkers names ours theirs merged cs
+                        shown = [ nc | nc@(n, _) <- zip [1 ..] cs, Set.notMember n settled ]
+                    in write (map out chunks)
+                    >> hPutStr stderr (intro (length shown) us them)
                     >> mapM_ (B.hPutStrLn stderr . B.append (B.pack "  "))
-                        (report (B.pack us, B.pack them) base ours theirs merged cs)
+                        (report names lines' base ours theirs merged shown)
                     >> hPutStr stderr (outro us them)
                     >> exitWith (ExitFailure 1)
                 intro n us them = unlines (
                     [ "unity-merge: " ++ displayName ++ ": " ++ show n ++ " conflict" ++ ['s' | n > 1]
                         ++ " between " ++ us ++ " and " ++ them ++ "."
-                    , "  The file keeps " ++ us ++ "'s version at each one, without conflict markers,"
-                    , "  so Unity can open it." ]
+                    , "  Each one with two versions is marked in the file: <<<<<<< " ++ us ++ " (conflict N),"
+                    , "  then =======, then >>>>>>> " ++ them ++ ". Keep the lines you want and delete the"
+                    , "  marker lines; Unity can't open the file until no marker is left." ]
                     ++ [ "  Your branch is the one you are on; their branch is the one merged in."
                        | labels == Nothing ])
                 outro us them = unlines
-                    [ "  When the scene is right:  git add " ++ file
+                    [ "  When the file is right:  git add " ++ file
                     , "  To take " ++ them ++ "'s whole file:  git checkout --theirs -- " ++ file
                         ++ " && git add " ++ file
                     , "  To keep " ++ us ++ "'s whole file:  git checkout --ours -- " ++ file

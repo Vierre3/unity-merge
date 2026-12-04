@@ -7,6 +7,7 @@ import qualified Data.Set as Set
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
+import Unity.Markers
 import Unity.Merge
 import Unity.Report
 import Unity.Yaml
@@ -133,6 +134,15 @@ main = hspec $ do
       mergeUnity (scene [box 10]) (scene [box 10, box 11]) (scene [box 10, audio 11])
         `shouldBe` (scene [box 10, box 11, audio 12], [])
 
+    it "deletes an object one side deleted and the other only removed lines from" $ do
+      let comp ls = UnityFile [] [object 5 "--- !u!114 &5" ("MonoBehaviour:" : ls)]
+          gone = UnityFile [] []
+          full = comp ["  m_GameObject: {fileID: 4}", "  docking: {fileID: 7}", "  key: 101"]
+          stripped = comp ["  m_GameObject: {fileID: 4}"]
+      mergeUnity full stripped gone `shouldBe` (gone, [])
+      mergeUnity full gone stripped `shouldBe` (gone, [])
+      snd (mergeUnity full (comp ["  m_GameObject: {fileID: 4}", "  key: 102"]) gone) `shouldBe` [DeletedByThem 5]
+
     it "reports which side deleted an object the other changed" $ do
       let gone = UnityFile [] []
       snd (mergeUnity (player "Player" "0") gone (player "B" "0")) `shouldBe` [DeletedByUs 100]
@@ -205,33 +215,56 @@ main = hspec $ do
       map (\c -> case c of { FieldConflict _ key _ _ _ -> key; _ -> "" })
         (snd (mergeUnity (text "x") (text "y") (text "z"))) `shouldBe` ["m_Text"]
 
-  describe "report" $ do
+  describe "markers and report" $ do
+    let marked names o t (merged, cs) = withMarkers names o t merged cs
+        text (chunks, _, _) = B.concat chunks
+        -- Keep one side of every marked block.
+        keep :: String -> B.ByteString -> B.ByteString
+        keep side = B.unlines . go Nothing . B.lines where
+          go _ [] = []
+          go _ (l : ls) | "<<<<<<< " `B.isPrefixOf` l = go (Just "ours") ls
+          go _ ("=======" : ls) = go (Just "theirs") ls
+          go _ (l : ls) | ">>>>>>> " `B.isPrefixOf` l = go Nothing ls
+          go m (l : ls) = [ l | maybe True (== side) m ] ++ go m ls
+        -- The scene: a prefab instance (1) and its GameObject (2). Ours deletes
+        -- both; theirs changes the instance and adds a script (3) onto 2.
+        obj fid cls ls = object fid ("--- !u!" <> cls <> " &" <> num fid) ls
+        instance' v = obj 1 "1001" ["PrefabInstance:", "  m_Modification:", "    x: " <> v]
+        go' = obj 2 "1" ["GameObject:", "  m_PrefabInstance: {fileID: 1}"]
+        script = obj 3 "114" ["MonoBehaviour:", "  m_GameObject: {fileID: 2}", "  m_EditorClassIdentifier: Game::DockButton"]
+        (db, dout, dt) = (UnityFile [] [instance' "0", go'], UnityFile [] [], UnityFile [] [instance' "1", go', script])
+
+    it "marks a field changed on both branches, between the branch names" $ do
+      let (b, o, t) = (player "Player" "0", player "A" "0", player "B" "0")
+      text (marked ("mine", "yours") o t (mergeUnity b o t)) `shouldBe` B.unlines
+        [ "%YAML 1.1", "--- !u!1 &100", "GameObject:"
+        , "<<<<<<< mine (conflict 1)", "  m_Name: A", "=======", "  m_Name: B", ">>>>>>> yours", "  m_X: 0" ]
+
+    it "puts back what one branch deleted, with what the other added onto it" $ do
+      let out = text (marked ("mine", "yours") dout dt (mergeUnity db dout dt))
+      keep "ours" out `shouldBe` ""
+      fmap (map objId . fileObjects) (parseUnity ("%YAML 1.1\n" <> keep "theirs" out)) `shouldBe` Right [1, 2, 3]
+
     it "names the object, gives its line and each branch's value" $ do
       let (b, o, t) = (player "Player" "0", player "A" "0", player "B" "0")
           (merged, conflicts) = mergeUnity b o t
-      report ("feature", "origin/main") b o t merged conflicts `shouldBe`
+          (_, lineOf, _) = withMarkers ("feature", "origin/main") o t merged conflicts
+      report ("feature", "origin/main") lineOf b o t merged (zip [1 ..] conflicts) `shouldBe`
         [ "1. A (GameObject &100), line 4"
-        , "   m_Name: changed on both branches, kept feature's version"
+        , "   m_Name: changed on both branches, both versions are between the markers"
         , "     before:       m_Name: Player"
         , "     feature:      m_Name: A"
         , "     origin/main:  m_Name: B" ]
 
-    it "ties a broken reference to the deletion that caused it" $ do
-      -- Ours deletes a prefab instance (1) and its GameObject (2); theirs
-      -- changes the instance and adds a script (3) on that GameObject.
-      let obj fid cls ls = object fid ("--- !u!" <> cls <> " &" <> num fid) ls
-          instance' v = obj 1 "1001" ["PrefabInstance:", "  m_Modification:", "    x: " <> v]
-          go = obj 2 "1" ["GameObject:", "  m_PrefabInstance: {fileID: 1}"]
-          script = obj 3 "114" ["MonoBehaviour:", "  m_GameObject: {fileID: 2}"
-                               , "  m_EditorClassIdentifier: Game::DockButton"]
-          (b, o, t) = (UnityFile [] [instance' "0", go], UnityFile [] [], UnityFile [] [instance' "1", go, script])
-          (merged, conflicts) = mergeUnity b o t
-      report ("feature", "main") b o t merged conflicts `shouldBe`
-        [ "1. PrefabInstance &1"
-        , "   deleted on feature, changed on main: kept deleted"
-        , "   (to keep it, bring it back in Unity, or take main's whole file, see below)"
-        , "2. DockButton (MonoBehaviour &3), line 3"
-        , "   m_GameObject points to &2, which is not in the file: feature deleted it (see 1)" ]
+    it "settles a broken reference inside the deletion block it comes from" $ do
+      let (merged, conflicts) = mergeUnity db dout dt
+          (_, lineOf, settled) = withMarkers ("feature", "main") dout dt merged conflicts
+          shown = [ nc | nc@(n, _) <- zip [1 ..] conflicts, n `notElem` settled ]
+      conflicts `shouldBe` [DeletedByUs 1, DanglingRef 3 "m_GameObject" 2]
+      report ("feature", "main") lineOf db dout dt merged shown `shouldBe`
+        [ "1. PrefabInstance &1, line 1"
+        , "   deleted on feature, changed on main: main's version is between the"
+        , "   markers. Keep it to bring it back, or delete the whole block to keep it deleted." ]
 
 -- | A one-object scene: a GameObject with a name and an x position.
 player :: B.ByteString -> B.ByteString -> UnityFile
