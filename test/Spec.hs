@@ -123,6 +123,16 @@ main = hspec $ do
       conflicts `shouldBe` []
       merged `shouldBe` prefab [("x", "1"), ("y", "2"), ("z", "3")]
 
+    it "merges the objects added to a prefab instance on both sides" $ do
+      let added :: [FileId] -> UnityFile
+          added ids = UnityFile [] [object 1 "--- !u!1001 &1" (
+            [ "PrefabInstance:", "  m_Modification:", "    serializedVersion: 3" ]
+            ++ (if null ids then ["    m_AddedGameObjects: []"] else "    m_AddedGameObjects:" : concat
+                 [ [ "    - targetCorrespondingSourceObject: {fileID: 5, guid: abc, type: 3}"
+                   , "      insertIndex: -1", "      addedObject: {fileID: " <> num i <> "}" ] | i <- ids ])
+            ++ [ "  m_SourcePrefab: {fileID: 1, guid: abc, type: 3}" ])]
+      mergeUnity (added [10, 11]) (added [10, 11, 12]) (added [11, 13]) `shouldBe` (added [11, 12, 13], [])
+
     it "reports the property when both sides override it differently" $ do
       let (merged, conflicts) = mergeUnity (prefab [("x", "0")]) (prefab [("x", "1")]) (prefab [("x", "2")])
       fieldKeys conflicts

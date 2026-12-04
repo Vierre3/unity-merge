@@ -107,6 +107,7 @@ committed, `git checkout <merge-commit>^1 -- F` brings back your pre-merge versi
 | both changed different fields     | both changes kept          |
 | both changed `m_Children`, `m_Component` or `m_Roots` | merged as a set: items added by either side kept, removed by either side dropped |
 | both changed a prefab instance's overrides (`m_Modification`) | merged property by property; same property changed differently = conflict |
+| both changed a prefab instance's added or removed objects or components | merged as sets |
 | both changed a block of fields (a `key:` line with fields indented under it) | merged field by field, at any depth |
 | one side saved with Windows line endings, the other without | merged line by line; the result keeps ours' line endings |
 | both changed the same field       | conflict, both versions between markers |
@@ -120,6 +121,5 @@ committed, `git checkout <merge-commit>^1 -- F` brings back your pre-merge versi
 
 ## Next milestones
 
-1. **Real fixtures**: take broken merges from your own project history as test cases.
-2. **Prefab instances**: `stripped` objects, and the `m_AddedGameObjects` / `m_AddedComponents` /
-   `m_Removed*` lists inside `m_Modification` (property overrides are already merged).
+1. **A replay script in the repository**: run every past merge of a local Unity project through the
+   tool and compare with git's merge (done by hand so far; no scene data is committed).

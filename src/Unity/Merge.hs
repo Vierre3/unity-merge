@@ -175,10 +175,15 @@ mergeField fid n parent key b o t = settle (inside o t) b o t where
     list [] = [pad <> key <> ": []"]
     list is = (pad <> key <> ":") : is
 
--- | Lists merged item by item, with how many lines identify an item.
--- Other lists are positional (m_Materials) and stay field conflicts.
+-- | Lists merged item by item, with how many lines identify an item: sets
+-- of references, a prefab instance's overrides (by target and property)
+-- and its added or removed objects. Other lists are positional
+-- (m_Materials) and stay field conflicts.
 keyedLists :: [(B.ByteString, Int)]
-keyedLists = [("m_Children", 1), ("m_Component", 1), ("m_Roots", 1), ("m_Modifications", 2)]
+keyedLists =
+    [ ("m_Children", 1), ("m_Component", 1), ("m_Roots", 1), ("m_Modifications", 2)
+    , ("m_AddedGameObjects", 3), ("m_AddedComponents", 3)
+    , ("m_RemovedComponents", 1), ("m_RemovedGameObjects", 1) ]
 
 -- | A keyed list of one-line items: a 3-way merge of sets.
 mergeSet :: Ord a => [a] -> [a] -> [a] -> [a]

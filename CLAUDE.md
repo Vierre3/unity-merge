@@ -86,5 +86,6 @@ open alternative to Unity's closed-source UnityYAMLMerge.
 
 ## Roadmap
 
-1. Real-world fixtures from broken merges in actual Unity projects.
-2. Prefab instances: `stripped` objects, and the added/removed lists inside `m_Modification`.
+1. A replay script in the repo: run a local Unity project's past merges through the tool and
+   compare with git's merge. Real scene files stay out of the repo (the user's choice); tests use
+   small inline cases modelled on real problems instead.
