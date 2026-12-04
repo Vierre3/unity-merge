@@ -17,7 +17,9 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   Windows binaries and attaches them to the release. `ci.yml` tests every push on all three.
   `install.sh` / `install.ps1` download the latest release binary.
   `.github/actions/stack` installs stack and restores the caches (GHC, dependencies, `.stack-work`)
-  per runner image; CI uses the release's images so both share them.
+  per runner image; CI uses the release's images so both share them. A tag can only read main's
+  caches, so `release-cache` (in ci.yml, main only) builds on the release-only runners (Intel
+  macOS, Linux ARM) to keep their caches warm.
 - Edit `package.yaml`, not `unity-merge.cabal` (hpack regenerates it).
 
 ## Layout

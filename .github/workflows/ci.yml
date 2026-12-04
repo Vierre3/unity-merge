@@ -28,3 +28,27 @@ jobs:
         with:
           path: .stack-work
           key: ${{ env.STACK_WORK_KEY }}
+
+  # The release's runners CI does not test on. A release runs on a new tag,
+  # and a tag can only read the caches of main (not of other tags): building
+  # here on main saves their caches where the next release can read them.
+  release-cache:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/stack
+
+      - run: stack build --test --no-run-tests
+
+      - name: Save project build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .stack-work
+          key: ${{ env.STACK_WORK_KEY }}
