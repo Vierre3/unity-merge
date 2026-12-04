@@ -1,11 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Conflicts as text a person can act on: one numbered entry each, with
--- the object's name, its line in the file, what it was before and on each
--- branch, and what to do.
+-- | Conflicts as short entries: what the object is, where it is in the file,
+-- and what happened to it on each branch.
 module Unity.Report (report) where
 
 import Control.Applicative ((<|>))
 import qualified Data.ByteString.Char8 as B
+import Data.Foldable (asum)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
@@ -14,61 +14,44 @@ import Unity.Yaml
 
 -- | The report of a merge: the names of our branch and theirs, the line of
 -- each conflict in the written file, base, ours, theirs and the result, and
--- the numbered conflicts to describe.
+-- the numbered conflicts. Entries are separated by an empty line.
 report :: (Line, Line) -> Map.Map Int Int -> UnityFile -> UnityFile -> UnityFile -> UnityFile
     -> [(Int, Conflict)] -> [Line]
-report (us, them) lineOf base ours theirs merged numbered = concatMap (uncurry describe) numbered where
-    index f = Map.fromList [ (objId o, o) | o <- fileObjects f ]
-    (inBase, inOurs, inTheirs, inMerged) = (index base, index ours, index theirs, index merged)
-    -- Any version of an object, to name it.
-    find fid = Map.lookup fid inMerged <|> Map.lookup fid inTheirs
-        <|> Map.lookup fid inOurs <|> Map.lookup fid inBase
-    -- The number of each deletion conflict, to point back to it.
-    deletions = Map.fromList [ (fid, n) | (n, DeletedByUs fid) <- numbered ]
-
-    describe n (DeletedByUs fid) = heading n fid
-        [ "deleted on " <> us <> ", changed on " <> them <> ": " <> them <> "'s version is between the"
-        , "markers. Keep it to bring it back, or delete the whole block to keep it deleted." ]
-    describe n (DeletedByThem fid) = heading n fid
-        [ "deleted on " <> them <> ", changed on " <> us <> ": " <> us <> "'s version is between the"
-        , "markers. Keep it, or delete the whole block to delete it." ]
-    describe n (StrayChild fid child) = heading n fid
-        [ "lists " <> label child <> " as a child, but its m_Father is another"
-        , "object: " <> us <> " and " <> them <> " both moved it. Set its parent again in Unity." ]
-    describe n (DanglingRef fid key ref) = heading n fid
-        [ key <> " points to &" <> num ref <> ", which is not in the file: " <> lost ref ]
-    describe n (FieldConflict fid path b o t) = heading n fid
-        ( (path <> ": changed on both branches, both versions are between the markers")
-        : versions path [("before", b), (us, o), (them, t)] )
+report (us, them) lineOf base ours theirs merged numbered =
+    drop 1 (concat [ "" : describe n c | (n, c) <- numbered ]) where
+    describe n (DeletedByUs fid) = heading n fid ("deleted on " <> us <> ", changed on " <> them)
+    describe n (DeletedByThem fid) = heading n fid ("deleted on " <> them <> ", changed on " <> us)
+    describe n (FieldConflict fid path _ _ _) = heading n fid (path <> " changed on both branches")
+    describe n (DanglingRef fid key ref) = heading n fid (key <> " points to missing &" <> num ref <> lost ref)
+    describe n (StrayChild fid child) =
+        heading n fid ("lists " <> label child <> ", whose m_Father is another object (moved on both branches)")
 
     -- "2. Docking Button (PrefabInstance &2024051349), line 812"
-    heading n fid body = (num n <> ". " <> label fid <> maybe "" ((", line " <>) . num) (Map.lookup n lineOf))
-        : map ("   " <>) body
+    heading n fid what =
+        [ num n <> ". " <> label fid <> maybe "" ((", line " <>) . num) (Map.lookup n lineOf)
+        , "   " <> what ]
 
-    -- Who removed a referenced object, and the deletion it comes from.
+    -- Who removed a referenced object, and the deletion conflict it comes from.
     lost ref
-        | Map.member ref inBase && Map.notMember ref inOurs = us <> " deleted it" <> seeAlso ref
-        | Map.member ref inBase && Map.notMember ref inTheirs = them <> " deleted it" <> seeAlso ref
-        | otherwise = "neither branch has it"
+        | Map.member ref inBase && Map.notMember ref inOurs = ", deleted on " <> us <> seeAlso ref
+        | Map.member ref inBase && Map.notMember ref inTheirs = ", deleted on " <> them <> seeAlso ref
+        | otherwise = ""
     seeAlso ref = maybe "" (\n -> " (see " <> num n <> ")")
-        (Map.lookup ref deletions <|> (prefabOf ref >>= (`Map.lookup` deletions)))
-    prefabOf ref = find ref >>= listToMaybe . refsIn "m_PrefabInstance" . fields
+        (Map.lookup ref deletions <|> (find ref >>= listToMaybe . refsIn "m_PrefabInstance" . fields
+                                         >>= (`Map.lookup` deletions)))
+    deletions = Map.fromList [ (fid, n) | (n, DeletedByUs fid) <- numbered ]
 
-    -- Each version's lines, without the lines every existing version shares.
-    versions path vs = concatMap side vs where
-        common = shared [ Set.fromList ls | (_, Just ls) <- vs ]
-        shared [] = Set.empty
-        shared sets = foldr1 Set.intersection sets
-        side (tag, Nothing) = [pad (tag <> ":") <> removed]
-        side (tag, Just ls) = case filter (`Set.notMember` common) ls of
-            [] -> [pad (tag <> ":") <> "(same as the others)"]
-            l : rest -> (pad (tag <> ":") <> trim l) : map ((pad "" <>) . trim) (take 7 rest)
-                ++ [ pad "" <> "... (+" <> num (length rest - 7) <> " lines)" | length rest > 7 ]
-        removed
-            | "override of " `B.isPrefixOf` path = "(no override: uses the prefab's value)"
-            | otherwise = "(removed)"
-        pad tag = "  " <> tag <> B.replicate (width - B.length tag) ' '
-        width = 3 + maximum (map (B.length . fst) vs)   -- name, ":" and two spaces
+    -- Only the objects the conflicts mention are looked up, in two passes:
+    -- those objects, then the GameObjects they belong to (for their names).
+    (inMerged, inTheirs, inOurs, inBase) = (picked wanted merged, picked wanted theirs, picked wanted ours, picked wanted base)
+    found = Map.unions [inMerged, inTheirs, inOurs, inBase]
+    owners = Set.fromList [ g | o <- Map.elems found, g <- take 1 (refsIn "m_GameObject" (fields o)) ]
+    foundOwners = Map.unions [ picked (owners `Set.difference` wanted) f | f <- [merged, theirs, ours, base] ]
+    find fid = asum [Map.lookup fid found, Map.lookup fid foundOwners]
+    wanted = Set.fromList (concat [ subject c : mentioned c | (_, c) <- numbered ])
+    mentioned (DanglingRef _ _ ref) = [ref]
+    mentioned (StrayChild _ child) = [child]
+    mentioned _ = []
 
     -- "Docking Button (PrefabInstance &2024051349)", or the type and fileId.
     label fid = maybe ("object &" <> num fid) named (find fid) where
@@ -87,6 +70,9 @@ report (us, them) lineOf base ours theirs merged numbered = concatMap (uncurry d
         | B.null s = Nothing
         | otherwise = Just s
 
-    trim = B.dropWhile (== ' ')
     num :: Show a => a -> B.ByteString
     num = B.pack . show
+
+-- | The objects of a file whose fileId is in the set.
+picked :: Set.Set FileId -> UnityFile -> Map.Map FileId UnityObject
+picked ids f = Map.fromList [ (objId o, o) | o <- fileObjects f, Set.member (objId o) ids ]

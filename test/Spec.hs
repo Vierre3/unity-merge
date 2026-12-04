@@ -3,6 +3,7 @@ module Main (main) where
 
 import qualified Data.ByteString.Char8 as B
 import Data.List (nub, sort)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -251,10 +252,7 @@ main = hspec $ do
           (_, lineOf, _) = withMarkers ("feature", "origin/main") o t merged conflicts
       report ("feature", "origin/main") lineOf b o t merged (zip [1 ..] conflicts) `shouldBe`
         [ "1. A (GameObject &100), line 4"
-        , "   m_Name: changed on both branches, both versions are between the markers"
-        , "     before:       m_Name: Player"
-        , "     feature:      m_Name: A"
-        , "     origin/main:  m_Name: B" ]
+        , "   m_Name changed on both branches" ]
 
     it "settles a broken reference inside the deletion block it comes from" $ do
       let (merged, conflicts) = mergeUnity db dout dt
@@ -263,8 +261,17 @@ main = hspec $ do
       conflicts `shouldBe` [DeletedByUs 1, DanglingRef 3 "m_GameObject" 2]
       report ("feature", "main") lineOf db dout dt merged shown `shouldBe`
         [ "1. PrefabInstance &1, line 1"
-        , "   deleted on feature, changed on main: main's version is between the"
-        , "   markers. Keep it to bring it back, or delete the whole block to keep it deleted." ]
+        , "   deleted on feature, changed on main" ]
+
+    it "names what a broken reference points to and the conflict it comes from" $ do
+      let (merged, conflicts) = mergeUnity db dout dt
+          numbered = zip [1 ..] conflicts
+      report ("feature", "main") Map.empty db dout dt merged numbered `shouldBe`
+        [ "1. PrefabInstance &1"
+        , "   deleted on feature, changed on main"
+        , ""
+        , "2. DockButton (MonoBehaviour &3)"
+        , "   m_GameObject points to missing &2, deleted on feature (see 1)" ]
 
 -- | A one-object scene: a GameObject with a name and an x position.
 player :: B.ByteString -> B.ByteString -> UnityFile

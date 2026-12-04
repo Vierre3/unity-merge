@@ -73,24 +73,25 @@ run basePath oursPath theirsPath displayName labels =
                         shown = [ nc | nc@(n, _) <- zip [1 ..] cs, Set.notMember n settled ]
                     in write (map out chunks)
                     >> hPutStr stderr (intro (length shown) us them)
-                    >> mapM_ (B.hPutStrLn stderr . B.append (B.pack "  "))
-                        (report names lines' base ours theirs merged shown)
+                    >> mapM_ (B.hPutStrLn stderr . indent) (report names lines' base ours theirs merged shown)
                     >> hPutStr stderr (outro us them)
                     >> exitWith (ExitFailure 1)
-                intro n us them = unlines (
-                    [ "unity-merge: " ++ displayName ++ ": " ++ show n ++ " conflict" ++ ['s' | n > 1]
-                        ++ " between " ++ us ++ " and " ++ them ++ "."
-                    , "  Each one with two versions is marked in the file: <<<<<<< " ++ us ++ " (conflict N),"
-                    , "  then =======, then >>>>>>> " ++ them ++ ". Keep the lines you want and delete the"
-                    , "  marker lines; Unity can't open the file until no marker is left." ]
-                    ++ [ "  Your branch is the one you are on; their branch is the one merged in."
-                       | labels == Nothing ])
-                outro us them = unlines
-                    [ "  When the file is right:  git add " ++ file
-                    , "  To take " ++ them ++ "'s whole file:  git checkout --theirs -- " ++ file
-                        ++ " && git add " ++ file
-                    , "  To keep " ++ us ++ "'s whole file:  git checkout --ours -- " ++ file
-                        ++ " && git add " ++ file ]
+                indent l
+                    | B.null l = l
+                    | otherwise = B.append (B.pack "  ") l
+                intro n us them = unlines
+                    [ "Auto-merging " ++ displayName
+                    , "unity-merge: " ++ show n ++ " conflict" ++ ['s' | n > 1] ++ " between " ++ us
+                        ++ " and " ++ them
+                    , "" ]
+                outro us them = unlines (
+                    [ "" ] ++ aligned
+                        [ ("To take " ++ them ++ "'s whole file:", "git checkout --theirs -- " ++ file)
+                        , ("To keep " ++ us ++ "'s whole file:", "git checkout --ours -- " ++ file)
+                        , ("When the file is right:", "git add " ++ file) ]
+                    ++ [ "" ])
+                aligned rows = [ "  " ++ l ++ replicate (width - length l + 2) ' ' ++ c | (l, c) <- rows ]
+                    where width = maximum (map (length . fst) rows)
                 file = quoted displayName
         parsed _ (Right _) = error "unreachable"
         -- Our side is labelled HEAD: name the branch it is on, if any.

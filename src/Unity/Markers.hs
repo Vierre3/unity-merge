@@ -8,12 +8,12 @@
 -- >   m_Name: Player 2
 -- > >>>>>>> their-branch
 --
--- Objects without conflicts are written as they are, without being cut
--- into lines.
+-- Objects without conflicts are written as they are, without being copied
+-- or cut into lines.
 module Unity.Markers (withMarkers) where
 
 import qualified Data.ByteString.Char8 as B
-import Data.List (isPrefixOf, mapAccumL, tails)
+import Data.List (elemIndex, isPrefixOf, mapAccumL, tails)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
@@ -21,115 +21,144 @@ import Unity.Merge
 import Unity.Yaml
 
 -- | The merged file in pieces, with markers; the line of each conflict (by
--- its number in the list, from 1): its "<<<<<<<" line, or for conflicts
--- without markers the line of the field or object; and the conflicts that
--- a marked block settles, so they need no entry of their own.
+-- its number, from 1): its "<<<<<<<" line, or for conflicts without
+-- markers the line of the field or object; and the conflicts a marked block
+-- settles, so they need no entry of their own.
 withMarkers :: (Line, Line) -> UnityFile -> UnityFile -> UnityFile -> [Conflict]
     -> ([B.ByteString], Map.Map Int Int, Set.Set Int)
-withMarkers (us, them) ours theirs merged conflicts = (map fst pieces, lineMap, settled) where
+withMarkers labels ours theirs merged conflicts = (concatMap text pieces, linesOf pieces, settled) where
     numbered = zip [1 :: Int ..] conflicts
     about = Map.fromListWith (flip (++)) [ (subject c, [(n, c)]) | (n, c) <- numbered ]
-    theirObjects = Map.fromList [ (objId o, o) | o <- fileObjects theirs ]
-    inMerged = Set.fromList (map objId (fileObjects merged))
-
-    -- Their version of what our branch deleted goes back in, after the
-    -- object before it in theirs that is in the result (or at the end),
-    -- with the deleted parts that go with it (the objects of theirs it
-    -- references, and the ones that belong to it through m_PrefabInstance)
-    -- and what their branch added onto it: keeping or deleting the block
-    -- then gives a whole scene either way. Their side of a field gets the
-    -- same, in a block of the same number, for the objects it needs.
-    restored = Map.fromListWith (flip (++))
-        [ (anchor first, [(n, objs ++ extra)]) | (n, objs@(first : _), extra) <- groups ]
-    groups = snd (mapAccumL claim Set.empty [ (n, s) | (n, c) <- numbered, s@(_ : _) <- [seeds c] ])
-    seeds (DeletedByUs fid) = [fid]
-    seeds (FieldConflict _ _ _ _ (Just tls)) =
-        [ r | l <- tls, not ("guid:" `B.isInfixOf` l), r <- localRefs l, missing r ]
-    seeds _ = []
-    claim taken (n, s) = (Set.unions [taken, g, ids extra], (n, inTheirs g, extra))
-        where
-            g = closure s (Set.fromList s) `Set.difference` taken
-            extra = [ o | o <- addedByThem, Set.notMember (objId o) taken, any (`Set.member` g) (refs o) ]
-    -- The objects of a set, in their order in theirs.
-    inTheirs g = Map.elems (Map.fromList
-        [ (i, o) | fid <- Set.toList g, Just (i, o) <- [Map.lookup fid theirPlace] ])
-    theirPlace = Map.fromList [ (objId o, (i, o)) | (i, o) <- zip [0 :: Int ..] (fileObjects theirs) ]
-    addedByThem = [ o | o <- fileObjects merged, Set.notMember (objId o) inOurs
-                      , Map.member (objId o) theirObjects ]
-    inOurs = ids (fileObjects ours)
-    ids = Set.fromList . map objId
-    refs o = [ r | l <- objBody o, not ("guid:" `B.isInfixOf` l), r <- localRefs l ]
-    moved = Set.fromList [ objId o | (_, _, extra) <- groups, o <- extra ]
-    inGroups = Set.fromList [ objId o | (_, objs, _) <- groups, o <- objs ]
+    -- Their version of the objects with a conflict, to place a field our branch removed.
+    theirObjects = Map.fromList [ (objId o, o) | o <- fileObjects theirs, Map.member (objId o) about ]
+    groups = restoreGroups ours theirs merged numbered
+    moved = Set.fromList [ objId o | g <- groups, o <- added g ]
+    inGroups = Set.fromList [ objId o | g <- groups, o <- restoredObjects g ]
     settled = Set.fromList [ n | (n, DanglingRef fid _ ref) <- numbered
                                , Set.member fid moved, Set.member ref inGroups ]
+    -- Each group goes after the object it follows in theirs (Nothing: at the end).
+    after = Map.fromListWith (flip (++)) [ (follows g, [g]) | g <- groups ]
+    blocks at = [ restoredBlock labels g | g <- Map.findWithDefault [] at after ]
+
+    pieces = Plain (length (fileHeader merged)) [B.unlines (fileHeader merged)]
+        : concat [ [ objectPiece labels theirObjects o (Map.lookup (objId o) about)
+                   | Set.notMember (objId o) moved ] ++ blocks (Just (objId o))
+                 | o <- fileObjects merged ]
+        ++ blocks Nothing
+
+-- | A piece of the output: plain text and its line count, or lines with
+-- the line of each conflict in them.
+data Piece = Plain Int [B.ByteString] | Marked [Line] [(Int, Int)]
+
+text :: Piece -> [B.ByteString]
+text (Plain _ chunks) = chunks
+text (Marked ls _) = [B.unlines ls]
+
+-- | The line of each conflict in the whole output (its first one).
+linesOf :: [Piece] -> Map.Map Int Int
+linesOf pieces = Map.fromListWith (\_ first -> first)
+    [ (n, start + i) | (start, Marked _ at) <- zip (scanl (+) 1 (map size pieces)) pieces, (n, i) <- at ]
+    where
+        size (Plain n _) = n
+        size (Marked ls _) = length ls
+
+-- | An object: as it is, or with markers around its conflicts.
+objectPiece :: (Line, Line) -> Map.Map FileId UnityObject -> UnityObject -> Maybe [(Int, Conflict)] -> Piece
+objectPiece _ _ o Nothing = Plain (1 + B.count '\n' (objText o)) [B.snoc (objHeader o) '\n', objText o]
+objectPiece labels theirObjects o (Just cs) = Marked ls (markers ls ++ others) where
+    ls = foldl apply (allLines o) cs
+    apply lines' (n, DeletedByThem _) = markerBlock labels n lines' []
+    apply lines' (n, FieldConflict _ _ _ ours' theirs') = case ours' of
+        Just ols | Just i <- findSub ols lines' ->
+            take i lines' ++ markerBlock labels n ols tls ++ drop (i + length ols) lines'
+        _ -> let p = insertAt tls lines' in take p lines' ++ markerBlock labels n [] tls ++ drop p lines'
+        where tls = fromMaybe [] theirs'
+    apply lines' _ = lines'
+    -- A field our branch removed goes after the line before it in their
+    -- version of the object, or at the end.
+    insertAt tls lines' = fromMaybe (length lines') $ do
+        their <- allLines <$> Map.lookup (objId o) theirObjects
+        i <- findSub tls their
+        prev <- if i > 0 then Just (their !! (i - 1)) else Nothing
+        (+ 1) <$> elemIndex prev lines'
+    -- Conflicts without markers: the line of the field, or the object.
+    others = [ (n, fromMaybe 0 (findField key ls)) | (n, DanglingRef _ key _) <- cs ]
+        ++ [ (n, 0) | (n, StrayChild _ _) <- cs ]
+    findField key = elemIndex True . map (B.isPrefixOf (key <> ":") . B.dropWhile (== ' '))
+
+-- | Where each "<<<<<<< ... (conflict N)" line is.
+markers :: [Line] -> [(Int, Int)]
+markers ls = [ (n, i) | (i, l) <- zip [0 ..] ls, Just n <- [number' l] ] where
+    number' l = B.stripPrefix "<<<<<<< " l >>= B.stripSuffix ")" . snd . B.breakSubstring "(conflict "
+        >>= B.stripPrefix "(conflict " >>= fmap fst . B.readInt
+
+markerBlock :: (Line, Line) -> Int -> [Line] -> [Line] -> [Line]
+markerBlock (us, them) n ours' theirs' = ("<<<<<<< " <> us <> " (conflict " <> B.pack (show n) <> ")")
+    : ours' ++ ["======="] ++ theirs' ++ [">>>>>>> " <> them]
+
+-- | What one conflict brings back from theirs, kept or deleted as a block.
+data Group = Group
+    { number :: Int
+    , restoredObjects :: [UnityObject]   -- ^ in theirs' order
+    , added :: [UnityObject]             -- ^ their additions onto them, moved into the block
+    , follows :: Maybe FileId            -- ^ the object it goes after
+    }
+
+restoredBlock :: (Line, Line) -> Group -> Piece
+restoredBlock labels g =
+    Marked (markerBlock labels (number g) [] (concatMap allLines (restoredObjects g ++ added g))) [(number g, 0)]
+
+-- | Their version of what our branch deleted comes back, with the deleted
+-- parts that go with it (the objects of theirs it references, and the ones
+-- that belong to it through m_PrefabInstance) and what their branch added
+-- onto it: keeping or deleting the block then gives a whole scene either
+-- way. Their side of a field gets the same, for the objects it needs.
+restoreGroups :: UnityFile -> UnityFile -> UnityFile -> [(Int, Conflict)] -> [Group]
+restoreGroups ours theirs merged numbered =
+    [ g | g@(Group _ (_ : _) _ _) <- snd (mapAccumL claim Set.empty seeded) ] where
+    seeded = [ (n, s) | (n, c) <- numbered, s@(_ : _) <- [seeds c] ]
+    seeds (DeletedByUs fid) = [fid]
+    seeds (FieldConflict _ _ _ _ (Just tls)) = filter missing (refsOf tls)
+    seeds _ = []
+
+    claim taken (n, s) = (Set.unions [taken, g, Set.fromList (map objId extra)], Group n objs extra (anchor objs))
+        where
+            g = closure s (Set.fromList s) `Set.difference` taken
+            objs = inTheirOrder g
+            extra = [ o | (o, rs) <- addedByThem, Set.notMember (objId o) taken, any (`Set.member` g) rs ]
+
     closure [] seen = seen
     closure (x : xs) seen = closure (new ++ xs) (foldr Set.insert seen new) where
         new = [ y | y <- linked x, Set.notMember y seen, missing y ]
-    linked x = [ r | Just o <- [Map.lookup x theirObjects], l <- objBody o
-               , not ("guid:" `B.isInfixOf` l), r <- localRefs l ]
-        ++ Map.findWithDefault [] x parts
+    linked x = maybe [] (refsOf . objBody . snd) (Map.lookup x place) ++ Map.findWithDefault [] x parts
+
+    -- Theirs' objects by fileId, with their position.
+    place = Map.fromList [ (objId o, (i, o)) | (i, o) <- zip [0 :: Int ..] (fileObjects theirs) ]
+    inTheirOrder g = Map.elems (Map.fromList [ p | fid <- Set.toList g, Just p <- [Map.lookup fid place] ])
+    inMerged = Set.fromList (map objId (fileObjects merged))
+    missing fid = Map.member fid place && Set.notMember fid inMerged
     parts = Map.fromListWith (++) [ (p, [objId o]) | o <- fileObjects theirs, missing (objId o)
                                   , p <- fieldRefs "m_PrefabInstance" o ]
-    missing y = Map.member y theirObjects && Set.notMember y inMerged
-    -- The nearest object before it in theirs that is in the result.
-    anchor first = Map.findWithDefault Nothing (objId first) keptBefore
+    -- Objects their branch added (in the result, not in ours), with their references.
+    inOurs = Set.fromList (map objId (fileObjects ours))
+    addedByThem = [ (o, Set.fromList (refsOf (objBody o))) | o <- fileObjects merged
+                  , Set.notMember (objId o) inOurs, Map.member (objId o) place ]
+    -- The nearest object before the first one in theirs that is in the result.
+    anchor (first : _) = Map.findWithDefault Nothing (objId first) keptBefore
+    anchor [] = Nothing
     keptBefore = Map.fromList (zip (map objId (fileObjects theirs)) (scanl kept Nothing (fileObjects theirs)))
     kept prev o
         | objId o `Set.member` inMerged = Just (objId o)
         | otherwise = prev
-    back at = [ asLines (block n [] (concatMap allLines objs)) | (n, objs) <- fromMaybe [] (Map.lookup at restored) ]
 
-    pieces = asLines (fileHeader merged)
-        : concat [ [ objectPiece o | Set.notMember (objId o) moved ] ++ back (Just (objId o))
-                 | o <- fileObjects merged ]
-        ++ back Nothing
+-- | Local references on lines without a guid.
+refsOf :: [Line] -> [FileId]
+refsOf ls = [ r | l <- ls, not ("guid:" `B.isInfixOf` l), r <- localRefs l ]
 
-    -- An object as it is, or cut into lines when it has a conflict.
-    objectPiece o = maybe raw (asLines . edit (allLines o)) (Map.lookup (objId o) about) where
-        raw = (B.snoc (objHeader o) '\n' <> objText o, Left (1 + B.count '\n' (objText o)))
-        edit ls cs = foldl (apply o) ls cs
-
-    -- One conflict inside an object's lines.
-    apply _ ls (n, DeletedByThem _) = block n ls []
-    apply o ls (n, FieldConflict _ _ _ ours' theirs') = case ours' of
-        Just ols | Just i <- findSub ols ls -> take i ls ++ block n ols tls ++ drop (i + length ols) ls
-        _ -> let p = insertAt o tls ls in take p ls ++ block n [] tls ++ drop p ls
-        where tls = fromMaybe [] theirs'
-    apply _ ls _ = ls
-
-    -- Where a field our branch removed goes: after the line that comes
-    -- before it in their version of the object, or at the end.
-    insertAt o tls ls = fromMaybe (length ls) $ do
-        their <- allLines <$> Map.lookup (objId o) theirObjects
-        i <- findSub tls their
-        prev <- if i > 0 then Just (their !! (i - 1)) else Nothing
-        (+ 1) <$> lookup prev (zip ls [0 ..])
-
-    block n ours' theirs' = ("<<<<<<< " <> us <> " (conflict " <> num n <> ")") : ours'
-        ++ ["======="] ++ theirs' ++ [">>>>>>> " <> them]
-
-    -- Lines of each conflict: markers where they are, else the field or object.
-    lineMap = Map.fromListWith (\_ first -> first) (concat (zipWith located (scanl (+) 1 (map size pieces)) pieces))
-    located _ (_, Left _) = []
-    located start (_, Right ls) = [ (n, start + i) | (i, l) <- zip [0 ..] ls, Just n <- [marker l] ]
-        ++ [ (n, start + i) | (i, n) <- others ls ]
-    others ls@(h : _) = [ (fromMaybe 0 (findField key ls), n)
-                        | Just cs <- [Map.lookup (headerId h) about], (n, DanglingRef _ key _) <- cs ]
-        ++ [ (0, n) | Just cs <- [Map.lookup (headerId h) about], (n, StrayChild _ _) <- cs ]
-    others [] = []
-    findField key = lookup True . flip zip [0 ..] . map (B.isPrefixOf (key <> ":") . B.dropWhile (== ' '))
-    marker l = B.stripPrefix "<<<<<<< " l >>= B.stripSuffix ")" . snd . B.breakSubstring "(conflict " >>=
-        B.stripPrefix "(conflict " >>= fmap fst . B.readInt
-    headerId h = maybe 0 fst (B.readInteger (B.drop 1 (B.dropWhile (/= '&') h)))
-
-    size (_, Left n) = n
-    size (_, Right ls) = length ls
-    asLines ls = (B.unlines ls, Right ls)
-    allLines o = objHeader o : objBody o
-    num = B.pack . show
+allLines :: UnityObject -> [Line]
+allLines o = objHeader o : objBody o
 
 -- | Where a list of lines appears inside another.
 findSub :: [Line] -> [Line] -> Maybe Int
 findSub [] _ = Nothing
-findSub xs ys = lookup True (zip (map (xs `isPrefixOf`) (tails ys)) [0 ..])
+findSub xs ys = elemIndex True (map (xs `isPrefixOf`) (tails ys))
