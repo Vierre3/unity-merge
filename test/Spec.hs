@@ -260,6 +260,26 @@ main = hspec $ do
       keep "ours" out `shouldBe` ""
       fmap (map objId . fileObjects) (parseUnity ("%YAML 1.1\n" <> keep "theirs" out)) `shouldBe` Right [1, 2, 3]
 
+    it "brings back a stripped stand-in one side dropped and the result still uses" $ do
+      let stand = object 2 "--- !u!114 &2 stripped" ["MonoBehaviour:", "  m_PrefabInstance: {fileID: 1}"]
+          inst = object 1 "--- !u!1001 &1" ["PrefabInstance:", "  m_Modification:", "    x: 0"]
+          user ref = object 5 "--- !u!114 &5" ["MonoBehaviour:", "  engine: {fileID: " <> num (ref :: FileId) <> "}"]
+          (b, o, t) = (UnityFile [] [inst, stand], UnityFile [] [inst, stand, user 2], UnityFile [] [inst])
+      mergeUnity b o t `shouldBe` (UnityFile [] [inst, stand, user 2], [])
+      -- Not when its prefab instance is gone from the result too.
+      fst (mergeUnity (UnityFile [] [inst, stand]) (UnityFile [] [inst, stand, user 2]) (UnityFile [] []))
+        `shouldBe` UnityFile [] [user 2]
+
+    it "puts back between markers what one side deleted and the other still uses" $ do
+      let thing = obj 2 "1" ["GameObject:", "  m_Name: Engine"]
+          user = obj 5 "114" ["MonoBehaviour:", "  engine: {fileID: 2}"]
+          (b, o, t) = (UnityFile [] [thing], UnityFile [] [thing, user], UnityFile [] [])
+          (merged, conflicts) = mergeUnity b o t
+          out = text (marked ("mine", "yours") o t (merged, conflicts))
+      conflicts `shouldBe` [DanglingRef 5 "engine" 2]
+      fmap (map objId . fileObjects) (parseUnity ("%YAML 1.1\n" <> keep "ours" out)) `shouldBe` Right [2, 5]
+      keep "theirs" out `shouldBe` ""
+
     it "names the object, gives its line and each branch's value" $ do
       let (b, o, t) = (player "Player" "0", player "A" "0", player "B" "0")
           (merged, conflicts) = mergeUnity b o t

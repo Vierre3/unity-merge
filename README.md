@@ -112,6 +112,8 @@ committed, `git checkout <merge-commit>^1 -- F` brings back your pre-merge versi
 | both changed the same field       | conflict, both versions between markers |
 | changed on one side, deleted on the other | conflict, the object between markers |
 | deleted on one side, only lines removed on the other (Unity strips a component whose script is gone) | deleted |
+| a stripped stand-in (a prefab part a scene refers to) dropped on one side but still used by the result | kept |
+| any other object deleted on one side but still used by the other | conflict, the object between markers |
 | added on one side                 | kept                       |
 | both added an object with the same `fileID` but a different class | both kept; theirs gets the next free `fileID` and its references follow |
 | deleted on one side, untouched    | deleted                    |

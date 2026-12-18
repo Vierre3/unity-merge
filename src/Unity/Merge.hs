@@ -69,7 +69,26 @@ ranks = snd . mapAccumL rank Map.empty where
 
 -- | Merge three files: the result (ours where in conflict) and the conflicts.
 mergeUnity :: UnityFile -> UnityFile -> UnityFile -> (UnityFile, [Conflict])
-mergeUnity base ours theirs' = (merged, conflicts ++ broken) where
+mergeUnity base ours theirs
+    | null back = once
+    | otherwise = mergeOnce base (undelete ours) (undelete theirs)
+    where
+        once = mergeOnce base ours theirs
+        -- Unity removes a stripped object (the stand-in for a part of a prefab
+        -- instance) once nothing uses it. One that a side dropped, that the
+        -- result still uses, and whose prefab instance is in the result comes
+        -- back, in its base version.
+        back = [ o | o <- fileObjects base, Set.member (objId o) missingRefs
+                   , "stripped" `B.isSuffixOf` objHeader o
+                   , all (`Set.member` inResult) (fieldRefs "m_PrefabInstance" o) ]
+        missingRefs = Set.fromList [ ref | DanglingRef _ _ ref <- snd once ]
+        inResult = Set.fromList (map objId (fileObjects (fst once)))
+        undelete f = f { fileObjects = fileObjects f ++ filter ((`Set.notMember` ids) . objId) back }
+            where ids = Set.fromList (map objId (fileObjects f))
+
+-- | One merge pass.
+mergeOnce :: UnityFile -> UnityFile -> UnityFile -> (UnityFile, [Conflict])
+mergeOnce base ours theirs' = (merged, conflicts ++ broken) where
     theirs = renumber base ours theirs'
     (objs, conflicts) = mergeKeyed objId mergeObject
         (fileObjects base) (fileObjects ours) (fileObjects theirs)

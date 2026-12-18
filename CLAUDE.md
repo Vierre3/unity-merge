@@ -30,7 +30,9 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   `fieldsAt` does the same at a deeper indentation, `cut` is the line-grouping helper under both.
 - `src/Unity/Merge.hs`: `threeWay` (the core rule, generic over `Eq a => Maybe a`),
   `mergeKeyed` (that rule over a keyed list; used for objects by fileID and for fields by key),
-  `mergeUnity` (object by object, then field by field when both sides changed an object),
+  `mergeUnity` (object by object, then field by field when both sides changed an object; a
+  stripped stand-in one side dropped but the result still uses, with its prefab instance present,
+  is put back and the merge rerun once: Unity drops stand-ins only when nothing uses them),
   `mergeField` (one field at any depth: when both sides changed it, lists in `keyedLists` merge
   item by item, e.g. `m_Children` as a set and a prefab instance's `m_Modifications` by
   target + propertyPath; a block (a bare `key:` line, then fields indented deeper, such as
@@ -48,6 +50,8 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   in place, an object deleted on one side as a block holding everything that goes with it (its
   deleted parts and what the other side added onto it), and the objects their side of a field
   needs in a block of the same number, so keeping either side of every block gives a whole scene.
+  A broken reference whose target one side still has gets that side's object back in a block
+  (from ours or theirs, `restoreGroups`). Objects with markers of their own are never moved.
   Returns each conflict's line and the conflicts a block settles. Clean objects are not split.
 - `src/Unity/Report.hs`: `report (us, them) lines base ours theirs merged` turns conflicts into
   numbered entries using the branch names: the object's name (or script class), its line in the

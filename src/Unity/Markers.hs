@@ -31,12 +31,13 @@ withMarkers labels ours theirs merged conflicts = (concatMap text pieces, linesO
     about = Map.fromListWith (flip (++)) [ (subject c, [(n, c)]) | (n, c) <- numbered ]
     -- Their version of the objects with a conflict, to place a field our branch removed.
     theirObjects = Map.fromList [ (objId o, o) | o <- fileObjects theirs, Map.member (objId o) about ]
-    groups = restoreGroups ours theirs merged numbered
+    -- What each side needs back: theirs for our deletions, ours for theirs.
+    groups = restoreGroups False ours theirs merged numbered ++ restoreGroups True theirs ours merged numbered
     moved = Set.fromList [ objId o | g <- groups, o <- added g ]
     inGroups = Set.fromList [ objId o | g <- groups, o <- restoredObjects g ]
     settled = Set.fromList [ n | (n, DanglingRef fid _ ref) <- numbered
                                , Set.member fid moved, Set.member ref inGroups ]
-    -- Each group goes after the object it follows in theirs (Nothing: at the end).
+    -- Each group goes after the object it follows in its side (Nothing: at the end).
     after = Map.fromListWith (flip (++)) [ (follows g, [g]) | g <- groups ]
     blocks at = [ restoredBlock labels g | g <- Map.findWithDefault [] at after ]
 
@@ -95,57 +96,68 @@ markerBlock :: (Line, Line) -> Int -> [Line] -> [Line] -> [Line]
 markerBlock (us, them) n ours' theirs' = ("<<<<<<< " <> us <> " (conflict " <> B.pack (show n) <> ")")
     : ours' ++ ["======="] ++ theirs' ++ [">>>>>>> " <> them]
 
--- | What one conflict brings back from theirs, kept or deleted as a block.
+-- | What one conflict brings back from one side, kept or deleted as a block.
 data Group = Group
     { number :: Int
-    , restoredObjects :: [UnityObject]   -- ^ in theirs' order
-    , added :: [UnityObject]             -- ^ their additions onto them, moved into the block
+    , fromOurs :: Bool                   -- ^ our side of the block, or theirs
+    , restoredObjects :: [UnityObject]   -- ^ in that side's order
+    , added :: [UnityObject]             -- ^ that side's additions onto them, moved into the block
     , follows :: Maybe FileId            -- ^ the object it goes after
     }
 
 restoredBlock :: (Line, Line) -> Group -> Piece
-restoredBlock labels g =
-    Marked (markerBlock labels (number g) [] (concatMap allLines (restoredObjects g ++ added g))) [(number g, 0)]
+restoredBlock labels g = Marked (side (fromOurs g)) [(number g, 0)] where
+    side True = markerBlock labels (number g) objs []
+    side False = markerBlock labels (number g) [] objs
+    objs = concatMap allLines (restoredObjects g ++ added g)
 
--- | Their version of what our branch deleted comes back, with the deleted
--- parts that go with it (the objects of theirs it references, and the ones
--- that belong to it through m_PrefabInstance) and what their branch added
--- onto it: keeping or deleting the block then gives a whole scene either
--- way. Their side of a field gets the same, for the objects it needs.
-restoreGroups :: UnityFile -> UnityFile -> UnityFile -> [(Int, Conflict)] -> [Group]
-restoreGroups ours theirs merged numbered =
-    [ g | g@(Group _ (_ : _) _ _) <- snd (mapAccumL claim Set.empty seeded) ] where
+-- | One side's version of what the other side deleted comes back, with the
+-- deleted parts that go with it (the objects it references, and the ones
+-- that belong to it through m_PrefabInstance) and what that side added onto
+-- it: keeping or deleting the block then gives a whole scene either way.
+-- From theirs: what our branch deleted and their side of a field needs;
+-- from either side: what a reference the result still has needs.
+restoreGroups :: Bool -> UnityFile -> UnityFile -> UnityFile -> [(Int, Conflict)] -> [Group]
+restoreGroups ourSide other source merged numbered =
+    [ g | g@(Group _ _ (_ : _) _ _) <- snd (mapAccumL claim Set.empty seeded) ] where
     seeded = [ (n, s) | (n, c) <- numbered, s@(_ : _) <- [seeds c] ]
-    seeds (DeletedByUs fid) = [fid]
-    seeds (FieldConflict _ _ _ _ (Just tls)) = filter missing (refsOf tls)
+    seeds (DeletedByUs fid) | not ourSide = [fid]
+    seeds (FieldConflict _ _ _ _ (Just tls)) | not ourSide = filter missing (refsOf tls)
+    seeds (DanglingRef _ _ ref) = filter missing [ref]
     seeds _ = []
 
-    claim taken (n, s) = (Set.unions [taken, g, Set.fromList (map objId extra)], Group n objs extra (anchor objs))
+    claim taken (n, s) = (Set.unions [taken, g, Set.fromList (map objId extra)], Group n ourSide objs extra (anchor objs))
         where
             g = closure s (Set.fromList s) `Set.difference` taken
-            objs = inTheirOrder g
-            extra = [ o | (o, rs) <- addedByThem, Set.notMember (objId o) taken, any (`Set.member` g) rs ]
+            objs = inOrder g
+            extra = [ o | (o, rs) <- addedBySource, Set.notMember (objId o) taken, any (`Set.member` g) rs ]
 
     closure [] seen = seen
     closure (x : xs) seen = closure (new ++ xs) (foldr Set.insert seen new) where
         new = [ y | y <- linked x, Set.notMember y seen, missing y ]
     linked x = maybe [] (refsOf . objBody . snd) (Map.lookup x place) ++ Map.findWithDefault [] x parts
 
-    -- Theirs' objects by fileId, with their position.
-    place = Map.fromList [ (objId o, (i, o)) | (i, o) <- zip [0 :: Int ..] (fileObjects theirs) ]
-    inTheirOrder g = Map.elems (Map.fromList [ p | fid <- Set.toList g, Just p <- [Map.lookup fid place] ])
+    -- The source side's objects by fileId, with their position.
+    place = Map.fromList [ (objId o, (i, o)) | (i, o) <- zip [0 :: Int ..] (fileObjects source) ]
+    inOrder g = Map.elems (Map.fromList [ p | fid <- Set.toList g, Just p <- [Map.lookup fid place] ])
     inMerged = Set.fromList (map objId (fileObjects merged))
     missing fid = Map.member fid place && Set.notMember fid inMerged
-    parts = Map.fromListWith (++) [ (p, [objId o]) | o <- fileObjects theirs, missing (objId o)
+    parts = Map.fromListWith (++) [ (p, [objId o]) | o <- fileObjects source, missing (objId o)
                                   , p <- fieldRefs "m_PrefabInstance" o ]
-    -- Objects their branch added (in the result, not in ours), with their references.
-    inOurs = Set.fromList (map objId (fileObjects ours))
-    addedByThem = [ (o, Set.fromList (refsOf (objBody o))) | o <- fileObjects merged
-                  , Set.notMember (objId o) inOurs, Map.member (objId o) place ]
-    -- The nearest object before the first one in theirs that is in the result.
+    -- Objects the source side added (in the result, not in the other side), with
+    -- their references; not those with markers of their own in place.
+    inOther = Set.fromList (map objId (fileObjects other))
+    withConflict = Set.fromList [ subject c | (_, c) <- numbered, marked c ]
+    marked (FieldConflict {}) = True
+    marked (DeletedByThem _) = True
+    marked _ = False
+    addedBySource = [ (o, Set.fromList (refsOf (objBody o))) | o <- fileObjects merged
+                    , Set.notMember (objId o) inOther, Map.member (objId o) place
+                    , Set.notMember (objId o) withConflict ]
+    -- The nearest object before the first one in the source side that is in the result.
     anchor (first : _) = Map.findWithDefault Nothing (objId first) keptBefore
     anchor [] = Nothing
-    keptBefore = Map.fromList (zip (map objId (fileObjects theirs)) (scanl kept Nothing (fileObjects theirs)))
+    keptBefore = Map.fromList (zip (map objId (fileObjects source)) (scanl kept Nothing (fileObjects source)))
     kept prev o
         | objId o `Set.member` inMerged = Just (objId o)
         | otherwise = prev
