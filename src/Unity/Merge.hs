@@ -70,21 +70,32 @@ ranks = snd . mapAccumL rank Map.empty where
 -- | Merge three files: the result (ours where in conflict) and the conflicts.
 mergeUnity :: UnityFile -> UnityFile -> UnityFile -> (UnityFile, [Conflict])
 mergeUnity base ours theirs
-    | null back = once
-    | otherwise = mergeOnce base (undelete ours) (undelete theirs)
+    | null back = (merged, found)
+    | otherwise = (merged { fileObjects = concatMap withBack (fileObjects merged) ++ unplaced }, remaining)
     where
-        once = mergeOnce base ours theirs
+        (merged, found) = mergeOnce base ours theirs
         -- Unity removes a stripped object (the stand-in for a part of a prefab
         -- instance) once nothing uses it. One that a side dropped, that the
         -- result still uses, and whose prefab instance is in the result comes
-        -- back, in its base version.
+        -- back, in its base version, with the broken references it fixes gone.
         back = [ o | o <- fileObjects base, Set.member (objId o) missingRefs
                    , "stripped" `B.isSuffixOf` objHeader o
                    , all (`Set.member` inResult) (fieldRefs "m_PrefabInstance" o) ]
-        missingRefs = Set.fromList [ ref | DanglingRef _ _ ref <- snd once ]
-        inResult = Set.fromList (map objId (fileObjects (fst once)))
-        undelete f = f { fileObjects = fileObjects f ++ filter ((`Set.notMember` ids) . objId) back }
-            where ids = Set.fromList (map objId (fileObjects f))
+        missingRefs = Set.fromList [ ref | DanglingRef _ _ ref <- found ]
+        inResult = Set.fromList (map objId (fileObjects merged))
+        remaining = filter (not . fixed) found
+        fixed (DanglingRef _ _ ref) = ref `elem` map objId back
+        fixed _ = False
+        -- Each goes after the object before it in ours (or base) that is in
+        -- the result, or at the end.
+        withBack o = o : Map.findWithDefault [] (objId o) placed
+        placed = Map.fromListWith (flip (++)) [ (p, [o]) | o <- back, Just p <- [spot o] ]
+        unplaced = [ o | o <- back, Nothing <- [spot o] ]
+        spot o = Map.findWithDefault Nothing (objId o) (Map.union (keptBefore ours) (keptBefore base))
+        keptBefore f = Map.fromList (zip (map objId (fileObjects f)) (scanl kept Nothing (fileObjects f)))
+        kept prev o
+            | Set.member (objId o) inResult = Just (objId o)
+            | otherwise = prev
 
 -- | One merge pass.
 mergeOnce :: UnityFile -> UnityFile -> UnityFile -> (UnityFile, [Conflict])

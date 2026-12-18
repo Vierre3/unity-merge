@@ -32,7 +32,8 @@ open alternative to Unity's closed-source UnityYAMLMerge.
   `mergeKeyed` (that rule over a keyed list; used for objects by fileID and for fields by key),
   `mergeUnity` (object by object, then field by field when both sides changed an object; a
   stripped stand-in one side dropped but the result still uses, with its prefab instance present,
-  is put back and the merge rerun once: Unity drops stand-ins only when nothing uses them),
+  is put back into the result (after the object before it in ours or base) and the broken
+  references it fixes are dropped: Unity drops stand-ins only when nothing uses them),
   `mergeField` (one field at any depth: when both sides changed it, lists in `keyedLists` merge
   item by item, e.g. `m_Children` as a set and a prefab instance's `m_Modifications` by
   target + propertyPath; a block (a bare `key:` line, then fields indented deeper, such as
